@@ -1,0 +1,52 @@
+name: Auto Sync Upstream
+
+on:
+  schedule:
+    # UTC 时间 16:00 对应北京时间次日 00:00
+    - cron: '0 16 * * *'
+  # 保留手动触发按钮，方便随时测试
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # GITHUB_TOKEN 没有（也无法获得）workflows 权限，推送 .github/workflows/ 变更会被拒，
+      # 因此用带 repo + workflow 权限的经典 PAT（secret: SYNC_TOKEN）推送。
+      - name: Check sync token
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "缺少 SYNC_TOKEN，请创建带 repo + workflow 权限的经典 PAT 并保存为仓库 secret。" >&2
+            exit 1
+          fi
+
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Sync upstream changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # 下方替换为要同步的源仓库 HTTPS 地址
+          git remote add upstream https://github.com/twobirdsfly/Hentai-Park
+          # 默认分支是 main（若是 master 请将 main 改为 master）
+          git fetch upstream main
+          if git merge --no-edit upstream/main; then
+            git push origin main
+          else
+            git merge --abort
+            echo "与上游自动合并产生冲突，请本地手动合并。" >&2
+            exit 1
+          fi

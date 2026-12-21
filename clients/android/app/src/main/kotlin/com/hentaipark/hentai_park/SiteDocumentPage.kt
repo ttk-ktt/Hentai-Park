@@ -103,13 +103,13 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
     var parentFailed by remember { mutableStateOf(false) }
     var popupClosed by remember { mutableIntStateOf(0) }
     val exit by rememberUpdatedState(back)
-    LaunchedEffect(source,address,attempt,prefs.proxy){
+    LaunchedEffect(source,address,attempt){
         var acquired:SiteDocumentSession?=null
         failure=false;notice=null;loaded=false
         parentReady=false;parentFailed=false
         if(!supported)return@LaunchedEffect
         try {
-            sourceCall(context,prefs.proxy){s,r->acquired=s.siteDocument(source,address,login,r)}
+            sourceCall(context){s,r->acquired=s.siteDocument(source,address,login,r)}
             val grant=requireNotNull(acquired);session=grant
             while(grant.active() || checking){delay(350)}
             failure=true
@@ -215,11 +215,10 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
             override fun onCloseWindow(v:WebView){if(v===popup)closePopup()}
         }
     }
-    LaunchedEffect(main,grant,prefs.proxy){
+    LaunchedEffect(main,grant){
         val view=main ?: return@LaunchedEffect
         val current=grant ?: return@LaunchedEffect
         try {
-            check(withContext(Dispatchers.IO) { WebViewProxy.apply(prefs.proxy) })
             current.userAgent()?.let { view.settings.userAgentString = it }
             val manager=WebViewCompat.getProfile(view).cookieManager
             val rows=withContext(Dispatchers.IO){current.forWebview()}
@@ -251,7 +250,7 @@ internal fun SiteDocumentPage(source:String,site:JSONObject,address:String,login
                 val cookieInfo=view.siteSessionCookies(actual)
                 val userAgent = view.settings.userAgentString
                 if(!stillActive())return@launch
-                val loggedIn=sourceCall(context,prefs.proxy){s,r->
+                val loggedIn=sourceCall(context){s,r->
                     current.finishVerification(actual, cookieInfo, userAgent)
                     HomeSnapshots.invalidate(context, source)
                     if (keys.isEmpty()) s.siteAccount(source,r).loggedIn

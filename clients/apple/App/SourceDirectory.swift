@@ -889,6 +889,7 @@ enum SourceResultsMerge {
     referenceDomain == nil && site.browseLayout != "list" && site.mediaType != "novel" && site.mediaType != "article"
   }
   @State private var scrollToTopToken = 0
+  @State private var hidePreviewItems = false
   @State private var revealBlocked = false
   @State private var problem: String?
   @State private var attempt = 0
@@ -953,6 +954,7 @@ enum SourceResultsMerge {
 
       Menu {
         if referenceDomain == nil && !awaitingSearch {
+          Button(tr(hidePreviewItems ? "显示预览内容" : "隐藏预览内容")) { hidePreviewItems.toggle() }
           Button {
             if revealBlocked {
               revealBlocked = false
@@ -1088,7 +1090,10 @@ enum SourceResultsMerge {
 
   @ViewBuilder private func resultsList(width: CGFloat) -> some View {
     let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
-    let visible = filterVoice ? works.filter { $0.matchesVoiceFilters(form: voiceForm, language: voiceLanguage) } : works
+    let visible = works.filter { item in
+      (!hidePreviewItems || !item.onlyPreviews) &&
+        (!filterVoice || item.matchesVoiceFilters(form: voiceForm, language: voiceLanguage))
+    }
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
@@ -1120,7 +1125,7 @@ enum SourceResultsMerge {
             } else {
               let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
               let columns = ParkAspect.gridColumns(for: width, aspect: aspect, accessibility: textSize.isAccessibilityCategory)
-              LazyVGrid(columns: columns, spacing: 14) {
+              LazyVGrid(columns: columns, spacing: ParkGap.l) {
                 ForEach(visible) { item in
                   ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
                     locale: locale, tr: tr, translationPage: translationPage,
@@ -1164,8 +1169,8 @@ enum SourceResultsMerge {
               .padding(.vertical, 16)
           }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, ParkGap.page)
+        .padding(.vertical, ParkGap.s)
       }
       .onChange(of: scrollToTopToken) { _ in
         withAnimation { proxy.scrollTo("results-top", anchor: .top) }
@@ -1526,6 +1531,7 @@ private enum DetailDestination: Hashable, Identifiable {
 }
 
 @MainActor struct SiteDetails: View {
+  @Environment(\.sizeCategory) private var detailTextSize
   @EnvironmentObject private var recorder: BroadcastRecorder
   @Environment(\.blurCovers) private var blurCovers
   let session: ProgressSession
@@ -1625,7 +1631,9 @@ private enum DetailDestination: Hashable, Identifiable {
         ).id(chapter)
       }
     } else {
-      details
+      GeometryReader { area in
+        details(width: area.size.width)
+      }
     }
   }
 
@@ -1664,7 +1672,56 @@ private enum DetailDestination: Hashable, Identifiable {
       }
   }
 
-  private var details: some View {
+  private func detailHeading(_ detail: SiteWork, stacked: Bool) -> some View {
+    VStack(alignment: .leading, spacing: ParkGap.s) {
+      remote(detail.title)
+        .font(stacked ? Font.title2.bold() : Font.title3.bold())
+        .fixedSize(horizontal: false, vertical: true)
+      if let subtitle = detail.subtitle, subtitle != detail.title {
+        remote(subtitle).font(.subheadline).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 6) {
+        ParkSiteBadge(name: site.name ?? site.key, size: 20)
+        Text(site.name ?? site.key).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private func detailHeader(_ detail: SiteWork, width: CGFloat) -> some View {
+    let isLandscape = (detail.coverAspect ?? preview?.coverAspect).map { $0 > 1.0 }
+      ?? (cover.map { Double($0.width) > Double($0.height) } ?? (site.mediaType == "video"))
+    if isLandscape || detailTextSize.isAccessibilityCategory || width < 300 {
+      if let cover {
+        Image(decorative: cover, scale: 1)
+          .resizable()
+          .scaledToFit()
+          .frame(maxHeight: 300)
+          .blur(radius: blurCovers ? 18 : 0)
+          .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .frame(maxWidth: .infinity)
+      } else if imageFailed {
+        Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
+      }
+      detailHeading(detail, stacked: true)
+    } else {
+      HStack(alignment: .top, spacing: ParkGap.l) {
+        if let cover {
+          Image(decorative: cover, scale: 1)
+            .resizable()
+            .scaledToFit()
+            .frame(width: min(184, width * 0.30))
+            .blur(radius: blurCovers ? 18 : 0)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if imageFailed {
+          Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
+        }
+        detailHeading(detail, stacked: false)
+      }
+    }
+  }
+
+  private func details(width: CGFloat) -> some View {
     VStack(alignment: .leading) {
       HStack {
         Button(action: close) {
@@ -1677,53 +1734,10 @@ private enum DetailDestination: Hashable, Identifiable {
       }.padding(.horizontal, 16).padding(.vertical, 8)
       if let detail {
         ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
-            let isLandscape = (detail.coverAspect ?? preview?.coverAspect).map { $0 > 1.0 }
-              ?? (cover.map { Double($0.width) > Double($0.height) } ?? (site.mediaType == "video"))
-            if isLandscape {
-              if let cover {
-                Image(decorative: cover, scale: 1)
-                  .resizable()
-                  .scaledToFit()
-                  .frame(maxWidth: .infinity, maxHeight: 300)
-                  .blur(radius: blurCovers ? 18 : 0)
-                  .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-              } else if imageFailed {
-                Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
-              }
-              remote(detail.title).font(.title2.bold())
-              if let subtitle = detail.subtitle, subtitle != detail.title { remote(subtitle).font(.subheadline).foregroundStyle(.secondary) }
-              HStack(spacing: 6) {
-                ParkSiteBadge(name: site.name ?? site.key, size: 20)
-                Text(site.name ?? site.key).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-              }
-            } else {
-              HStack(alignment: .top, spacing: 14) {
-                if let cover {
-                  Image(decorative: cover, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 118)
-                    .blur(radius: blurCovers ? 18 : 0)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                } else if imageFailed {
-                  Button(tr("重试")) { imageAttempt += 1 }.buttonStyle(ParkGlassPillButtonStyle())
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                  remote(detail.title).font(.title3.bold())
-                  if let subtitle = detail.subtitle, subtitle != detail.title {
-                    remote(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                  }
-                  HStack(spacing: 6) {
-                    ParkSiteBadge(name: site.name ?? site.key, size: 20)
-                    Text(site.name ?? site.key).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                  }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-              }
-            }
+          VStack(alignment: .leading, spacing: ParkGap.l) {
+            detailHeader(detail, width: width)
             if let description = detail.description, !description.isEmpty {
-              remote(description).font(.subheadline).foregroundStyle(.secondary)
+              remote(description).font(.body).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
             if !detail.variants.isEmpty || detail.workCode?.isEmpty == false {
               Text(tr("其他版本")).font(.headline)
@@ -1943,7 +1957,10 @@ private enum DetailDestination: Hashable, Identifiable {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
                 locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 })
             }
-          }.frame(maxWidth: .infinity, alignment: .leading).padding()
+          }
+          .frame(maxWidth: 880, alignment: .leading)
+          .padding(ParkGap.page)
+          .frame(maxWidth: .infinity)
         }
         .task(id: "\(site.key)/\(locale)/\(dictionaryRevision)") {
           let result = try? await session.tagDictionary(source: site.key, locale: locale)
@@ -2572,6 +2589,7 @@ private struct AuthorPlayRequest: Identifiable {
   let tr: (String) -> String
   let select: (SiteWork) -> Void
   var parent: SiteComment? = nil
+  @Environment(\.sizeCategory) private var textSize
   @State private var selectedReply: SiteComment?
   @State private var sort = "default"
   @State private var orders: [SiteCommentOrder] = []
@@ -2620,7 +2638,8 @@ private struct AuthorPlayRequest: Identifiable {
           let relatedWorks: [SiteWork] = entries.compactMap { if case .work(let w) = $0 { return w } else { return nil } }
           if !relatedWorks.isEmpty {
             let aspect = ParkAspect.batchAspect(for: relatedWorks, mediaType: site.mediaType, category: site.category)
-            let cardWidth: CGFloat = aspect > 1 ? 168 : 112
+            let cardWidth: CGFloat = textSize.isAccessibilityCategory
+              ? (aspect > 1 ? 224 : 164) : (aspect > 1 ? 168 : 112)
             ScrollView(.horizontal, showsIndicators: false) {
               LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(relatedWorks) { row in
@@ -2636,9 +2655,9 @@ private struct AuthorPlayRequest: Identifiable {
                         maxDecodeSize: 320
                       )
                       Text(row.title)
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        .lineLimit(textSize.isAccessibilityCategory ? 4 : 2)
                         .multilineTextAlignment(.leading)
                     }
                     .frame(width: cardWidth, alignment: .leading)
@@ -2658,6 +2677,7 @@ private struct AuthorPlayRequest: Identifiable {
                   Text(name).font(.subheadline.weight(.semibold))
                 }
                 SiteCommentBody(row: row, session: session, library: library, site: site, locale: locale, incognito: incognito, tr: tr)
+                  .lineSpacing(3)
                 if row.repliesAvailable == true || row.replies?.isEmpty == false {
                   Button(tr("查看回复")) { selectedReply = row }
                     .font(.caption.weight(.medium))

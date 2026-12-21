@@ -11,7 +11,6 @@ import AppKit
 
 private struct PrivacyObscuredKey: EnvironmentKey { static let defaultValue = false }
 private struct CoverBlurKey: EnvironmentKey { static let defaultValue = false }
-private struct SiteProxyKey: EnvironmentKey { static let defaultValue = "" }
 private struct DataSavingModeKey: EnvironmentKey { static let defaultValue = DataSavingMode.off }
 #if os(iOS)
 private struct WindowSceneIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }
@@ -23,10 +22,6 @@ private extension EnvironmentValues {
 }
 #endif
 extension EnvironmentValues {
-    var siteProxyAddress: String {
-        get { self[SiteProxyKey.self] }
-        set { self[SiteProxyKey.self] = newValue }
-    }
     var dataSavingMode: DataSavingMode {
         get { self[DataSavingModeKey.self] }
         set { self[DataSavingModeKey.self] = newValue }
@@ -322,7 +317,6 @@ struct ParkApp: App {
                         .environment(\.blurCovers, settings.blurCovers == true)
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)
                         .environment(\.dataSavingMode, settings.savingMode)
-                        .environment(\.siteProxyAddress, settings.proxy ?? "")
                         .environment(\.privacyObscured,hide)
                         .opacity(hide ? 0 : 1).accessibilityHidden(hide).allowsHitTesting(!hide)
                 }
@@ -529,8 +523,12 @@ private enum LibraryDestination {
             let wide = fitsColumns
             #endif
             if wide {
+                // Keep the list and detail within the space left by the optional sidebar.
+                let hasSidebar = geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000)
+                let available = geometry.size.width - (hasSidebar ? 182 : 1)
+                let listWidth = min(520, max(textSize.isAccessibilityCategory ? 420 : 320, available * 0.44))
                 HStack(spacing: 0) {
-                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
+                    if hasSidebar {
                         List {
                             ForEach(labels.indices, id: \.self) { index in
                                 Button { choose(index) } label: { rootLabel(index) }
@@ -540,9 +538,9 @@ private enum LibraryDestination {
                         Divider()
                     }
                     VStack(alignment: .leading) {
-                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
+                        if !hasSidebar { sectionPicker }
                         section(group)
-                    }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
+                    }.frame(width: listWidth)
                     Divider()
                     detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -828,9 +826,8 @@ private enum LibraryDestination {
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text(access.tr("连接与隐私")).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
-                        let proxyText = (access.privacy?.proxy ?? "").isEmpty ? "未设置代理" : (ProgressSession.proxySummary(access.privacy?.proxy ?? "") ?? "已启用")
                         VStack(spacing: 0) {
-                            profileRow(icon: "wifi", title: "网络", subtitle: proxyText) {
+                            profileRow(icon: "wifi", title: "网络", subtitle: "跟随系统") {
                                 destination = .settings(.network)
                             }
                             Divider().padding(.leading, 60)
@@ -941,7 +938,7 @@ private enum LibraryDestination {
                 } else if let session = model.session {
                     DownloadControls(selection: downloadSelection, works: filtered, allWorks: rows,
                                      untypedSources: Set(rows.filter { $0.downloaded && !$0.invalidDownload && $0.itemKind == nil }.map(\.source)),
-                                     session: session, tr: access.tr, showExports: { showingComicExports = true },
+                                     session: session, tr: access.tr, incognito: access.privacy?.incognito == true, showExports: { showingComicExports = true },
                                      manageCategories: { destination = .categories }, recordings: { destination = .recordings }) {
                         Button {
                             guard !savingDownloadMode else { return }
@@ -988,13 +985,16 @@ private enum LibraryDestination {
                     Section {
                         if index == 2, let session = model.session {
                             GameQueueRows(session: session, media: downloadSelection.kind, status: downloadSelection.status,
-                                          showEmpty: false, tr: access.tr)
+                                          showEmpty: filtered.isEmpty && damaged.isEmpty,
+                                          hasOtherDownloads: rows.contains { $0.downloaded || $0.invalidDownload },
+                                          tr: access.tr)
                         }
-                        if filtered.isEmpty && damaged.isEmpty {
+                        if index == 1 && filtered.isEmpty {
+                            let hasFavorites = rows.contains { $0.favorite }
                             ParkEmptyStateView(
-                                icon: index == 1 ? "bookmark" : "arrow.down.to.line",
-                                title: access.tr(index == 1 ? "还没有收藏" : "没有下载任务"),
-                                subtitle: access.tr(index == 1 ? "在作品详情页点“收藏”，作品就会出现在这里" : "在作品详情页点击下载按钮，下载后可离线阅读或观看\n也可以导入本地的 CBZ / ZIP 漫画")
+                                icon: "bookmark",
+                                title: access.tr(hasFavorites ? "没有符合条件的作品" : "还没有收藏"),
+                                subtitle: access.tr(hasFavorites ? "调整搜索或筛选条件试试" : "在作品详情页点“收藏”，作品就会出现在这里")
                             )
                             .listRowBackground(Color.clear)
                         } else if index == 1, let session = model.session {
@@ -2103,6 +2103,10 @@ private struct HomeRefresh: ViewModifier {
     }
 
     @ViewBuilder private var scopeMenus: some View {
+        if dimension != "all" || media != "all" {
+            Button(tr("重置")) { save(dimension: "all", media: "all") }
+                .buttonStyle(ParkGlassPillButtonStyle()).disabled(saving)
+        }
         Menu {
             Button(tr("全部")) { save(dimension: "all", media: media) }
             Button(tr("二次元")) { save(dimension: "twoD", media: media) }
@@ -2434,6 +2438,7 @@ private struct HomeRefresh: ViewModifier {
     @State private var paused = false
     @State private var cursorHistory = Set<String>()
     @Environment(\.sizeCategory) private var textSize
+    @ScaledMetric(relativeTo: .subheadline) private var titleHeight: CGFloat = 36
 
     var body: some View {
         let aspect = ParkAspect.batchAspect(for: works, mediaType: site.mediaType, category: site.category)
@@ -2454,12 +2459,18 @@ private struct HomeRefresh: ViewModifier {
                                     placeholder: ParkAspect.placeholderSymbol(mediaType: work.mediaKind ?? site.mediaType, category: site.category),
                                     coverBlurred: work.coverBlurred == true, duration: work.duration,
                                     badge: work.badge, badgeColor: work.badgeColor)
-                                RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
-                                    .font(.subheadline.weight(.medium)).lineLimit(textSize.isAccessibilityCategory ? 4 : 2)
-                                    .multilineTextAlignment(.leading)
-                                let metadata = ParkWorkMetadata.items(for: work, mediaType: work.mediaKind ?? site.mediaType, tr: tr)
-                                if !metadata.isEmpty {
-                                    Text(metadata.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
+                                        .font(.system(.subheadline, design: .serif).weight(.medium))
+                                        .lineLimit(textSize.isAccessibilityCategory ? 4 : 2)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, minHeight: titleHeight, alignment: .topLeading)
+                                    let metadata = ParkWorkMetadata.items(for: work, mediaType: work.mediaKind ?? site.mediaType, tr: tr)
+                                    if !metadata.isEmpty {
+                                        Text(metadata.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(textSize.isAccessibilityCategory ? 2 : 1)
+                                            .multilineTextAlignment(.leading)
+                                    }
                                 }
                             }.frame(width: width, alignment: .leading)
                         }.buttonStyle(.plain).disabled(!site.detail)
@@ -3105,6 +3116,7 @@ private struct AppleSettingsForm<Content: View>: View {
 
 @MainActor private struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
+    @AppStorage("siteDnsFallback") private var siteDnsFallback = false
     let section: AppleSettingsSection
     let session: ProgressSession?
     let scheduledBackupFailed: Bool
@@ -3114,14 +3126,11 @@ private struct AppleSettingsForm<Content: View>: View {
         guard let saved = access.privacy?.homeCategories, !saved.isEmpty else { return allCategories }
         return Set(saved)
     }
-    @State private var editProxy = false
     @State private var dictionaries = false
     @State private var searchTranslationSettings=false
     @State private var shortVideoSettings = false
     @State private var runtimeLog = false
     @State private var subscriptionSettings = false
-    @State private var proxy = ""
-    @State private var invalidProxy = false
     #if os(macOS)
     @State private var displaySettingsFailed = false
     #endif
@@ -3246,6 +3255,9 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             if section == .network {
                 Section(header: Text(access.tr("网络"))) {
+                    Toggle(access.tr("备用 DNS"), isOn: $siteDnsFallback)
+                    Text(access.tr("原生请求解析失败时，通过 HTTPS 将站点或媒体域名发送给 Google。"))
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker(access.tr("省流量模式"), selection: Binding(
                         get: { access.privacy?.savingMode ?? .off },
                         set: { (mode: DataSavingMode) in
@@ -3255,14 +3267,6 @@ private struct AppleSettingsForm<Content: View>: View {
                         Text(access.tr("普通省流")).tag(DataSavingMode.standard)
                         Text(access.tr("超级省流")).tag(DataSavingMode.searchOnly)
                     }.pickerStyle(.menu).disabled(access.busy)
-                    Button(access.tr("HTTP 代理")) {
-                        proxy = access.privacy?.proxy ?? ""
-                        invalidProxy = false
-                        editProxy = true
-                    }
-                    let stored = access.privacy?.proxy ?? ""
-                    Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
-                        ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption)
                 }
             }
             if section == .reading, let session {
@@ -3329,28 +3333,6 @@ private struct AppleSettingsForm<Content: View>: View {
         }
         .sheet(isPresented: $runtimeLog) {
             if let session { AppleRuntimeLogPage(session: session, tr: access.tr) }
-        }
-        .sheet(isPresented: $editProxy) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(access.tr("HTTP 代理")).font(.headline)
-                TextField(access.tr("填写代理主机:端口，留空表示不使用"), text: $proxy)
-                    .accessibilityIdentifier("proxy-address")
-                    .textFieldStyle(.roundedBorder).onChange(of: proxy) { _ in invalidProxy = false }
-                if invalidProxy { Text(access.tr("代理地址格式无效，请填写主机:端口")) }
-                if access.failed { Text(access.tr("保存失败，请重试")) }
-                HStack {
-                    Button(access.tr("取消")) { editProxy = false }
-                    Button(access.tr("保存")) {
-                        let value = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard value.isEmpty || ProgressSession.proxySummary(value) != nil else { invalidProxy = true; return }
-                        Task {
-                            guard let encoded = try? JSONEncoder().encode(value) else { return }
-                            await access.updatePreference("proxy", json: String(decoding: encoded, as: UTF8.self))
-                            if !access.failed { editProxy = false }
-                        }
-                    }
-                }
-            }.padding().disabled(access.busy).interactiveDismissDisabled(access.busy)
         }
     }
 }

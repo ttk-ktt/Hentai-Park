@@ -28,7 +28,7 @@ import kotlin.math.abs
 
 /**
  * 视频手势层，作为 PlayerView 的子 View 覆盖画面：
- * 单击显隐控件；双击左右各 20% 区域快退、快进 5 秒，中部播放或暂停；横滑拖进度；长按 2 倍速，松手恢复；
+ * 单击显隐控件；双击左右各 20% 区域按设置快退、快进，中部播放或暂停；横滑拖进度；长按按设置倍速，松手恢复；
  * 左半屏竖滑调亮度、右半屏竖滑调音量。全屏额外允许双指缩放、旋转与平移。
  * 控件可见且手指落在按钮或进度条上时，整串事件交给控制层。
  */
@@ -38,9 +38,12 @@ internal class VideoGestures(
     private val player: ExoPlayer,
     private val audio: AudioManager,
     private val tr: (String) -> String,
+    private val trParams: (String, Map<String, String>) -> String,
     private val onTogglePlay: () -> Unit,
     private val onSeekScrub: (Boolean) -> Unit,
     private val getUserSpeed: () -> Float,
+    private val getBoostSpeed: () -> Float,
+    private val getJumpMs: () -> Long,
     private val isFullscreen: () -> Boolean,
 ) {
     private val ui = Handler(Looper.getMainLooper())
@@ -50,6 +53,7 @@ internal class VideoGestures(
     private var playerView: PlayerView? = null
     private var gestureView: View? = null
     private var boostPill: View? = null
+    private var boostText: TextView? = null
     private var boostIcons: Array<ImageView>? = null
     private var boostPhase = 0
     var boosting = false
@@ -125,6 +129,7 @@ internal class VideoGestures(
         gestureView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         gestureView = null
         boostPill = null
+        boostText = null
         boostIcons = null
         resetPill?.let { (it.parent as? ViewGroup)?.removeView(it) }
         resetPill = null
@@ -243,9 +248,10 @@ internal class VideoGestures(
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val w = pv.width.coerceAtLeast(1)
                 val seekable = player.isCurrentMediaItemSeekable && player.duration > 0
+                val jumpMs = getJumpMs()
                 when {
-                    seekable && e.x <= w * EDGE_ZONE -> jump(-JUMP_MS)
-                    seekable && e.x >= w * (1 - EDGE_ZONE) -> jump(JUMP_MS)
+                    seekable && e.x <= w * EDGE_ZONE -> jump(-jumpMs)
+                    seekable && e.x >= w * (1 - EDGE_ZONE) -> jump(jumpMs)
                     else -> onTogglePlay()
                 }
                 return true
@@ -254,8 +260,9 @@ internal class VideoGestures(
             override fun onLongPress(e: MotionEvent) {
                 if (player.currentMediaItem == null || player.isCurrentMediaItemLive) return
                 boosting = true
-                player.setPlaybackSpeed(2f)
-                showBoostPill(pill)
+                val speed = getBoostSpeed()
+                player.setPlaybackSpeed(speed)
+                showBoostPill(pill, speed)
                 VideoMotion.longPress(pv)
             }
 
@@ -408,7 +415,9 @@ internal class VideoGestures(
         val dur = player.duration.takeIf { it > 0 } ?: return
         player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, dur))
         val tip = jumpTip ?: return
-        tip.text = tr(if (deltaMs < 0) "快退 5 秒" else "快进 5 秒")
+        val seconds = (abs(deltaMs) / 1000L).toString()
+        tip.text = trParams(if (deltaMs < 0) "快退 {seconds} 秒" else "快进 {seconds} 秒",
+            mapOf("seconds" to seconds))
         (tip.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.gravity = Gravity.CENTER_VERTICAL or if (deltaMs < 0) Gravity.START else Gravity.END
             lp.marginStart = (32 * density).toInt()
@@ -492,12 +501,13 @@ internal class VideoGestures(
             }
         }
         icons.forEach { pill.addView(it, LinearLayout.LayoutParams((10 * density).toInt(), (18 * density).toInt())) }
-        pill.addView(TextView(activity).apply {
-            text = tr("2 倍速播放中")
+        val label = TextView(activity).apply {
             setTextColor(Color.WHITE)
             textSize = 13f
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        boostText = label
+        pill.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { marginStart = (6 * density).toInt() })
         container.addView(pill, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -558,7 +568,9 @@ internal class VideoGestures(
         }
     }
 
-    private fun showBoostPill(pill: View) {
+    private fun showBoostPill(pill: View, speed: Float) {
+        val label = if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()
+        boostText?.text = trParams("{speed} 倍速播放中", mapOf("speed" to label))
         pill.visibility = View.VISIBLE
         pill.alpha = 1f
         boostPhase = 0
@@ -754,7 +766,6 @@ internal class VideoGestures(
         const val BOOST_PILL_TOP_DP = 48f
         const val BOOST_ICON_DIM = 0.38f
         const val EDGE_ZONE = 0.2f
-        const val JUMP_MS = 5000L
         const val JUMP_TIP_MS = 700L
     }
 }

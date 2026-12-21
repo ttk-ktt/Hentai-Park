@@ -10,7 +10,7 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   let resources: URL
   private let cache: URL
   private let lock = NSLock()
-  private var active: (directory: URL, proxy: String, service: SourceService)?
+  private var active: (directory: URL, service: SourceService)?
 
   public init(resources: URL, cache: URL) {
     self.resources = resources
@@ -38,7 +38,8 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     try FileManager.default.createDirectory(at:cache,withIntermediateDirectories:true)
     let service = try SourceService(support:directory.path,cacheDirectory:cache.path,
       polyfills:String(contentsOf:resources.appendingPathComponent("park_polyfills.js"),encoding:.utf8),
-      proxy:"",systemRoots:[])
+      proxy:AppleSystemProxy(),systemRoots:[])
+    service.setSiteDnsFallback(enabled: UserDefaults.standard.bool(forKey: "siteDnsFallback"))
     try service.setAppVersion(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0")
     return service
   }
@@ -50,31 +51,23 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   func service(directory: URL, request: Request) throws -> SourceService {
     lock.lock()
     defer { lock.unlock() }
-    struct Network: Decodable { let proxy: String? }
-    let setting = directory.appendingPathComponent("park/settings.json")
-    let proxy: String
-    do {
-      proxy = try JSONDecoder().decode(Network.self, from: Data(contentsOf: setting)).proxy ?? ""
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile { proxy = "" }
-    if let active, active.directory == directory, active.proxy == proxy { return active.service }
+    let useFallback = UserDefaults.standard.bool(forKey: "siteDnsFallback")
+    if let active, active.directory == directory {
+      active.service.setSiteDnsFallback(enabled: useFallback)
+      return active.service
+    }
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     let script = try String(
       contentsOf: resources.appendingPathComponent("park_polyfills.js"), encoding: .utf8)
     let index = try String(
       contentsOf: resources.appendingPathComponent("index.json"), encoding: .utf8)
-    let service: SourceService
-    if let browser = AppleSourceBrowser(proxy: proxy) {
-      service = try SourceService.newWithBrowser(
-        support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: proxy,
-        systemRoots: [], browser: browser)
-    } else {
-      service = try SourceService(
-        support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: proxy,
-        systemRoots: [])
-    }
+    let service = try SourceService.newWithBrowser(
+      support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: AppleSystemProxy(),
+      systemRoots: [], browser: AppleSourceBrowser())
+    service.setSiteDnsFallback(enabled: useFallback)
     try service.setAppVersion(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0")
     try service.loadBundledPlugins(index: index, assets: self, request: request)
-    active = (directory, proxy, service)
+    active = (directory, service)
     return service
   }
 }
@@ -527,7 +520,6 @@ extension ProgressSession {
     return try await run { _, request in
       let game = try library.service(directory: root, request: request).onlineGame(
         source: source, work: work, request: request)
-      guard game.player() == nil else { throw SourceFailure.Unsupported }
       return game
     }
   }

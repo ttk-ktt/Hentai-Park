@@ -67,7 +67,6 @@ internal object AndroidSources {
     @Volatile internal var observer: ((String, Event) -> Unit)? = null
     private var service: SourceService? = null
     private var browser: AndroidSourceBrowser? = null
-    private var activeProxy: String? = null
     private var activity: java.lang.ref.WeakReference<android.app.Activity>? = null
 
     fun dnsSettings(context: Context) =
@@ -93,9 +92,8 @@ internal object AndroidSources {
     }
 
     @Synchronized
-    fun get(context: Context, proxy: String): SourceService {
-        check(WebViewProxy.apply(proxy))
-        if (activeProxy == proxy) service?.let { return it }
+    fun get(context: Context): SourceService {
+        service?.let { return it }
         val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         trust.init(null as KeyStore?)
         val certs = trust.trustManagers.filterIsInstance<X509TrustManager>()
@@ -103,7 +101,7 @@ internal object AndroidSources {
         val script = context.assets.open("park_polyfills.js").bufferedReader().use { it.readText() }
         val nextBrowser = AndroidSourceBrowser(context.applicationContext)
         val replacement = SourceService.newWithBrowser(
-            context.filesDir.path, context.cacheDir.path, script, proxy, certs, nextBrowser
+            context.filesDir.path, context.cacheDir.path, script, AndroidSystemProxy, certs, nextBrowser
         )
         replacement.setAppVersion(context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty())
         try {
@@ -118,12 +116,9 @@ internal object AndroidSources {
                 }, request)
             }
         } catch (error: Exception) { replacement.close(); throw error }
-        service?.close()
-        browser?.close()
         service = replacement
         browser = nextBrowser
         activity?.get()?.let { nextBrowser.attach(it) }
-        activeProxy = proxy
         return replacement
     }
 
@@ -466,6 +461,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                     Uri.parse(loadingUrl).host.equals(originUri.host, true)
                 } == true
                 when {
+                    sameOrigin && mediaSession == null && input.optBoolean("document") && canReadDocument(input) ->
+                        navigateForTask(entry, input.getString("url"), task)
                     sameOrigin -> task.run()
                     loadingSameOrigin -> entry.waiting += task
                     else -> navigateForTask(entry, when {
@@ -1536,14 +1533,14 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         val page = requestedPage
         onDispose { page?.session?.close() }
     }
-    var visiting by remember(work.source, chapter.id, prefs.proxy) { mutableStateOf(false) }
+    var visiting by remember(work.source, chapter.id) { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<PlaybackConfirmation?>(null) }
-    LaunchedEffect(visiting, work.source, chapter.id, prefs.proxy) {
+    LaunchedEffect(visiting, work.source, chapter.id) {
         if (!visiting) return@LaunchedEffect
         if (requestedPage != null) return@LaunchedEffect
         var acquired: PlaybackConfirmation? = null
         try {
-            sourceCall(context, prefs.proxy) { service, request ->
+            sourceCall(context) { service, request ->
                 acquired = service.playbackConfirmation(work.source, request)
             }
             confirmation = acquired
@@ -1567,23 +1564,14 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     val audio=remember(context) { context.getSystemService(android.media.AudioManager::class.java) }
     val stream=android.media.AudioManager.STREAM_MUSIC
     fun streamVolume()=audio.getStreamVolume(stream).toFloat()/audio.getStreamMaxVolume(stream).coerceAtLeast(1)
-    var volume by remember { mutableFloatStateOf(streamVolume()) }
     var unmutedVolume by rememberSaveable { mutableFloatStateOf(1f) }
     fun changeVolume(level:Float) {
         val max=audio.getStreamMaxVolume(stream)
         audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0)
-        volume=streamVolume()
     }
     fun mute() {
         val actual=streamVolume()
         if (actual>0) { unmutedVolume=actual;changeVolume(0f) } else changeVolume(unmutedVolume)
-    }
-    DisposableEffect(audio,context) {
-        val observer=object:android.database.ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange:Boolean) { volume=streamVolume() }
-        }
-        context.contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI,true,observer)
-        onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
     val fullscreen = displayMode != VideoDisplay.Inline
     val activity = LocalContext.current.activity()
@@ -1717,7 +1705,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 local = withContext(Dispatchers.IO) { store.videoFile(key) }
             } else {
                 withContext(Dispatchers.IO) {
-                    acquired = AndroidSources.get(context, prefs.proxy).videoLines(work.source, work.workId, chapter.id, request)
+                    acquired = AndroidSources.get(context).videoLines(work.source, work.workId, chapter.id, request)
                 }
                 val available = acquired!!.options()
                 val restored = restoredVideoLine(available, options.getOrNull(line), line)
@@ -1870,7 +1858,14 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 .focusRequester(keyFocus)
                 .focusable()) {
                 AndroidView(factory = { _ ->
-                    VideoControls(hostActivity, player, { prefs.tr(it) }, menuColors).apply {
+                    VideoControls(
+                        hostActivity, player,
+                        { prefs.tr(it) },
+                        { key, params -> prefs.tr(key, params) },
+                        { prefs.videoLongPressSpeed.toFloat() },
+                        { prefs.videoDoubleTapSeekSeconds * 1000L },
+                        menuColors,
+                    ).apply {
                         onFullscreen = { expanded ->
                             val size = player.videoSize
                             changeDisplay(when {
@@ -1969,8 +1964,6 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     }) }
                 }
             }
-            if (!fullscreen && webTarget == null && error == null) TextButton(onClick = { menu = if (menu == "volume") null else "volume" }) { Text(prefs.tr("音量")) }
         }
-        if (!fullscreen && error == null && menu == "volume") Slider(volume, ::changeVolume, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
     }
 }

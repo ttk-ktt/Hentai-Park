@@ -56,7 +56,7 @@ internal fun DetailPreviews(source:String,id:String,detail:JSONObject,remote:Boo
                 more=local.size>rows.size || remote && (total==null || total>rows.size)
             } else {
                 val args=JSONArray().put(id).put(page+1)
-                val result=JSONObject(reader.read(context,prefs.proxy){s,r->s.browse(source,BrowseMethod.THUMBNAILS,args.toString(),r)})
+                val result=JSONObject(reader.read(context){s,r->s.browse(source,BrowseMethod.THUMBNAILS,args.toString(),r)})
                 val previousSize = rows.size
                 rows=(rows+result.optJSONArray("thumbnails").objects()).distinctBy {
                     if(!it.isNull("index")) "index:"+it.optInt("index")

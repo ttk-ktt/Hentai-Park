@@ -91,6 +91,9 @@ internal class VideoControls(
     private val activity: Activity,
     private val player: ExoPlayer,
     private val tr: (String) -> String,
+    private val trParams: (String, Map<String, String>) -> String,
+    private val longPressSpeed: () -> Float,
+    private val doubleTapSeekMs: () -> Long,
     private val colors: VideoMenuColors,
 ) {
     var onFullscreen: ((Boolean) -> Unit)? = null
@@ -133,6 +136,7 @@ internal class VideoControls(
 
     private val gestures = VideoGestures(
         activity, player, audio, tr,
+        trParams = trParams,
         onTogglePlay = { togglePlay() },
         onSeekScrub = { active ->
             if (scrubbing != active) {
@@ -142,6 +146,8 @@ internal class VideoControls(
             }
         },
         getUserSpeed = { userSpeed },
+        getBoostSpeed = longPressSpeed,
+        getJumpMs = doubleTapSeekMs,
         isFullscreen = { fullscreen },
     )
 

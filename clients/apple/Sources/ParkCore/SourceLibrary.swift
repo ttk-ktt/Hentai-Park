@@ -84,6 +84,8 @@ public struct InstalledSite: Identifiable, Sendable {
   public let browseLayout: String?
   public let brandColor: String?
   public let reverseCategory: String?
+  public let serviceDescription: String?
+  public let vpnHint: Bool
   public let entryFeed: Feed?
   public let search: Bool?
   public let searchSuggestions: Bool
@@ -132,6 +134,8 @@ public struct InstalledSite: Identifiable, Sendable {
     browseLayout = site["browseLayout"] as? String
     brandColor = site["color"] as? String
     reverseCategory = site["reverseCategory"] as? String
+    serviceDescription = site["description"] as? String
+    vpnHint = site["vpnHint"] as? Bool == true
     search = site["search"] as? Bool
     searchEnabled = site["enabled"] as? Bool != false
     workIDPattern = site["idPattern"] as? String
@@ -177,7 +181,10 @@ public struct DetailSearchTag: Hashable, Sendable, Decodable {
   public var namespace = ""
   public let keyword: String
   public let filters: [String: PluginOptionValue]
-  private enum Keys: String, CodingKey { case name, keyword, filters }
+  public var groupLabel: String?
+  public var count: Int?
+  public var searchTerm: String?
+  private enum Keys: String, CodingKey { case name, keyword, filters, count, searchTerm }
 
   public init(name: String, keyword: String? = nil, filters: [String: PluginOptionValue] = [:]) {
     self.name = name
@@ -193,6 +200,9 @@ public struct DetailSearchTag: Hashable, Sendable, Decodable {
       self.init(name: try values.decode(String.self, forKey: .name),
         keyword: try values.decodeIfPresent(String.self, forKey: .keyword),
         filters: try values.decodeIfPresent([String: PluginOptionValue].self, forKey: .filters) ?? [:])
+      count = try? values.decode(Int.self, forKey: .count)
+      searchTerm = try? values.decode(String.self, forKey: .searchTerm)
+      if searchTerm?.isEmpty == true { searchTerm = nil }
     }
   }
 }
@@ -253,7 +263,8 @@ extension ProgressSession {
 private struct SiteWorkTag: Decodable, Sendable {
   let namespace: String
   let entries: [DetailSearchTag]
-  private enum Keys: String, CodingKey { case namespace, tags }
+  var label: String?
+  private enum Keys: String, CodingKey { case namespace, tags, label }
   init(from decoder: Decoder) throws {
     if let flat = try? decoder.singleValueContainer().decode(String.self) {
       namespace = ""
@@ -261,7 +272,12 @@ private struct SiteWorkTag: Decodable, Sendable {
     } else {
       let group = try decoder.container(keyedBy: Keys.self)
       namespace = try group.decodeIfPresent(String.self, forKey: .namespace) ?? ""
-      entries = try group.decode([DetailSearchTag].self, forKey: .tags)
+      if group.contains(.tags) {
+        label = try? group.decode(String.self, forKey: .label)
+        entries = try group.decode([DetailSearchTag].self, forKey: .tags)
+      } else {
+        entries = [try DetailSearchTag(from: decoder)]
+      }
     }
   }
 }
@@ -394,10 +410,14 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   public let mediaKind: String?
   public let coverBlurred: Bool?
   public fileprivate(set) var allowsComments = true
+  public fileprivate(set) var series: [SiteWork] = []
+  public fileprivate(set) var relatedSections: [SiteWorkPage.Section] = []
   public fileprivate(set) var recommendations: [SiteWork] = []
   public fileprivate(set) var commentURL: String?
   public let cover: String?
   private let tagGroups: [SiteWorkTag]?
+  public let tagSearchMaxTerms: Int?
+  public let tagSearchMaxLength: Int?
   public var tags: [String]? {
     tagGroups?.flatMap { group in group.entries.map { group.namespace.isEmpty ? $0.name : group.namespace + ":" + $0.name } }
   }
@@ -405,6 +425,7 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
     tagGroups?.flatMap { group in group.entries.map { entry in
       var tag = entry
       tag.namespace = group.namespace
+      tag.groupLabel = group.label
       return tag
     } } ?? []
   }
@@ -455,7 +476,7 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
     case rawRating = "rating"
     case rawViews = "views"
     case badge, badgeColor, language, mediaKind, coverBlurred
-    case tagGroups = "tags"
+    case tagGroups = "tags", tagSearchMaxTerms, tagSearchMaxLength
     case workCode, editions, authors, authorSearch
     case thumbnails, thumbnailsTotal
     case voiceRoot, voiceMediaForm, voiceTrackKinds, voiceSubtitles, voiceLanguageStatus
@@ -678,6 +699,7 @@ extension ProgressSession {
     public let name: String
     public let enabled: Bool
     public let thirdParty: Bool
+    public let category, summary: String
     fileprivate let record: String
   }
 
@@ -688,19 +710,17 @@ extension ProgressSession {
       let json = try service.pluginRegistry(request: request)
       guard let registry = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
             let rows = registry["sources"] as? [[String: Any]] else { throw SiteReadError.malformed }
-      var names = Dictionary(uniqueKeysWithValues: try library.bundledSites())
-      let available = try service.discoverySources(request: request)
-      if let items = try JSONSerialization.jsonObject(with: Data(available.utf8)) as? [[String: Any]] {
-        for item in items {
-          if let key = item["key"] as? String, let name = item["name"] as? String { names[key] = name }
-        }
-      }
+      let names = Dictionary(uniqueKeysWithValues: try library.bundledSites())
+      struct Details: Decodable { let name, category, description: String? }
       return try rows.sorted { ($0["order"] as? Int ?? 0) < ($1["order"] as? Int ?? 0) }.map { row in
         guard let key = row["key"] as? String else { throw SiteReadError.malformed }
         let origin = row["origin"] as? String ?? "builtin"
         let data = try JSONSerialization.data(withJSONObject: row)
-        return ManagedSite(id: key, name: names[key] ?? key, enabled: row["enabled"] as? Bool ?? true,
+        let details = try? JSONDecoder().decode(Details.self, from: Data(service.pluginDescription(key: key, request: request).utf8))
+        return ManagedSite(id: key, name: details?.name ?? names[key] ?? key, enabled: row["enabled"] as? Bool ?? true,
                            thirdParty: origin != "official" && origin != "builtin",
+                           category: details?.category ?? row["categoryOverride"] as? String ?? "other",
+                           summary: details?.description ?? "",
                            record: String(decoding: data, as: UTF8.self))
       }
     }
@@ -1163,7 +1183,30 @@ extension ProgressSession {
       let page = try JSONSerialization.data(withJSONObject: ["items": variants])
       work.variants = try await decodeSitePage(String(decoding: page, as: UTF8.self), source: site, cursor: nil).items
     }
-    if let related = fields["related"] as? [[String: Any]], !related.isEmpty {
+    // Keep the source's groups independent, including when a work occurs in several groups.
+    func recommendations(_ value: Any?) -> [[String: Any]] {
+      var seen = Set<String>()
+      return (value as? [[String: Any]] ?? []).compactMap { row in
+        guard let id = row["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
+        var item = row
+        if (item["title"] as? String ?? "").isEmpty { item["title"] = id }
+        return item
+      }
+    }
+    let series = recommendations(fields["series"])
+    let related = recommendations(fields["related"])
+    let groups = (fields["relatedSections"] as? [[String: Any]] ?? []).map { group -> [String: Any] in
+      ["title": group["title"] as? String ?? "", "items": recommendations(group["items"])]
+    }
+    if !series.isEmpty {
+      let page = try JSONSerialization.data(withJSONObject: ["items": series])
+      work.series = try await decodeSitePage(String(decoding: page, as: UTF8.self), source: site, cursor: nil).items
+    }
+    if !groups.isEmpty {
+      let page = try JSONSerialization.data(withJSONObject: ["sections": groups])
+      work.relatedSections = try await decodeSitePage(String(decoding: page, as: UTF8.self), source: site, cursor: nil).sections
+    }
+    if !related.isEmpty {
       let page = try JSONSerialization.data(withJSONObject: ["items": related])
       work.recommendations = try await decodeSitePage(String(decoding: page, as: UTF8.self), source: site, cursor: nil).items
     }

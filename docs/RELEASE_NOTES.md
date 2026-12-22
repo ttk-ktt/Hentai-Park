@@ -2,62 +2,56 @@
 
 ### 新功能
 
-- Apple、Windows 和 Web 可只读导入漫画父文件夹，每个子文件夹作为一本书，重开时回到上次阅读的图片。
-- Windows、Linux 和 Web 支持按音声类型和语言筛选作品，合并多曲字幕时间轴并跨曲跳转。
-- Windows 支持工作区缩放、离线阅读小说和音声目录下载。Linux 支持直播录制、分卷回看和漫画白边裁剪。
-- Windows 和 Linux 可预览酒馆会话摘要，查看角色卡和世界书的历史文本。
+- 安装站点时可按名称或分类筛选，只勾选想安装的站点。站点管理也支持筛选和批量操作。
+- 内置翻译在 Google 翻译限流或连接失败时会将相应文字发给微软翻译。自定义翻译服务不受影响。
 
 ### 改进
 
-- Android、Apple、Windows 和 Linux 现在按目标地址跟随系统代理和绕过规则。Apple 和 Linux 新增备用 DNS 开关。
-- Android 优化首页加载和点播手势，手机 Web 调整发现页、站点主页和作品详情页的布局。
-- Web 回滚插件前显示当前版本和目标版本。确认期间版本发生变化时会停止回滚。
+- 作品详情按组展示同系列和相关推荐，支持调整每行预览图数量。Android 可长按标题查看和复制完整原文。
+- 主页书架更适合横屏浏览。没有封面的小说会显示带书名的书封，音声改用紧凑信息卡。
+- 设置按阅读、播放、收藏与下载等用途分组，常用选项可在设置和对应功能页调整。
+- Android 短视频可从标题和按钮区域上下滑动切换，重试失败条目时保留已加载的视频。
 
 ### 修复
 
-- 修复 Android 从作品详情返回时可能打开其他发现页的问题。
-- 修复 Android 批量替换站点时可能误选内置或官方站点的问题。
+- 修复 Android 条漫滚动到章节末尾时可能闪退的问题。
+- 改善 Android 在不支持多配置的 WebView 上加载站点的兼容性，站点会话仍保持隔离。
+- 修复旧版 WebView 中浏览列表和站点测速可能无法正常发起请求的问题。
 
 ### 插件更新
 
-- 禁漫天堂 0.0.22、哔咔漫画 0.0.17 支持原站收藏。禁漫天堂优先使用缓存和最近可用线路加载首页。
-- E-Hentai 0.0.27 修正切换站点后的登录、收藏与详情请求。谷歌智能镜头 0.0.14 使用整张图片反搜。
-- Danbooru 0.0.10、Gelbooru 0.0.13、yande.re 0.0.12 改进多词搜索和翻页。
-- 秀人网 0.0.10、123AV 0.0.16 修复榜单翻页和分类列表截断问题。
-- 91视频 0.0.17、KoreanBJ.club 录播 0.0.11 修正搜索结果和翻页判断。
-
-### 注意事项
-
-- 升级后会移除原生客户端内保存的代理地址。原先在应用内填写代理的用户，请先在系统中配置代理。
+- 每日大赛 0.0.14 支持查看详情标签、评论和回复。黑料网 0.0.14、51吃瓜网 0.0.14 改进标签去重与链接识别。
+- Hanime1 0.0.14 适配新版列表、分页、播放列表和清晰度选项。
+- 肉视频 0.0.4、肉视频短剧 0.0.4 适配新版页面，短剧会检查分集编号是否重复或缺失。
+- Pixiv 0.0.16 改善漫画筛选下推荐作品过少的问题。
+- Rule34Video 0.0.13 新增最新和热门分区。
+- myfans.jp 0.0.14 修复请求未带上已有登录状态的问题。
 
 ## English
 
 ### New
 
-- Apple, Windows and Web can open a parent folder in read-only mode. Each subfolder becomes a comic, and reopening it resumes at the last image you read.
-- Windows, Linux and Web let you filter audio works by format and language, combine subtitles across tracks and jump between tracks on one timeline.
-- Windows adds workspace zoom, offline novel reading and audio folder downloads. Linux adds live recording, playback of recorded segments and automatic trimming of comic margins.
-- On Windows and Linux, preview Tavern conversation summaries and read older versions of character cards and lorebooks.
+- Filter sites by name or category and choose which ones to install. Site management also supports filters and bulk actions.
+- If Google Translate rate-limits a request or the connection fails, the built-in translator sends the affected text to Microsoft Translator. Custom translation services are unaffected.
 
 ### Improvements
 
-- Android, Apple, Windows and Linux now follow system proxy and bypass rules for each destination. Apple and Linux also offer optional fallback DNS.
-- Android improves home screen loading and gestures for on-demand video. Mobile Web updates the layouts for discovery, site home pages and work details.
-- Web shows both versions before a plugin rollback and stops if either version changes while you confirm.
+- Work details group series entries and recommendations. You can adjust the number of previews per row and long-press a title on Android to view and copy the full original text.
+- Home shelves fit landscape screens better. Novels without cover art show a book jacket with the title, and audio works use compact cards.
+- Settings are grouped by task, including reading, playback, favorites and downloads. Common options are available in settings and where you use them.
+- On Android, swipe over titles and buttons to switch short videos. Retrying a failed video keeps other videos ready to play.
 
 ### Fixes
 
-- Fixed Android sometimes returning to the wrong discovery page after viewing a work.
-- Fixed Android bulk site replacement including built-in or official sites by mistake.
+- Fixed a possible crash when scrolling to the end of a comic chapter on Android.
+- Improved site loading on Android WebView versions without multiple profile support while keeping site sessions separate.
+- Fixed requests that could fail to start when browsing lists or testing site speeds in older WebViews.
 
 ### Plugin updates
 
-- JM 0.0.22 and PicACG 0.0.17 support favorites on the original site. JM also prioritizes cached content and the last working route on its home page.
-- E-Hentai 0.0.27 fixes login, favorites and details after switching sites. Google Lens 0.0.14 searches with the full image.
-- Danbooru 0.0.10, Gelbooru 0.0.13 and yande.re 0.0.12 improve multiword searches and pagination.
-- Xiuren 0.0.10 and 123AV 0.0.16 fix ranking pagination and truncated category lists.
-- 91porn 0.0.17 and KoreanBJ.club Recordings 0.0.11 improve search results and page detection.
-
-### Notes
-
-- The upgrade removes proxy addresses stored in native apps. If you previously entered a proxy in the app, configure it in your system settings before upgrading.
+- 每日大赛 0.0.14 displays article tags, comments and replies. 黑料网 0.0.14 and 51吃瓜网 0.0.14 improve tag deduplication and link detection.
+- Hanime1 0.0.14 supports the updated listings, pagination, playlists and video quality options.
+- RouVideo 0.0.4 and RouVideo Drama 0.0.4 support the updated site layout. Drama listings now check for duplicate or missing episode numbers.
+- Pixiv 0.0.16 returns more recommendations when filtering by manga.
+- Rule34Video 0.0.13 adds Latest and Popular sections.
+- myfans.jp 0.0.14 fixes requests that could lose an existing login session.

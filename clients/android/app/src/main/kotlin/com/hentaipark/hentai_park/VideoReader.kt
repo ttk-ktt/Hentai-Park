@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,7 +46,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -129,7 +129,9 @@ internal object AndroidSources {
 }
 
 /** Android 浏览器模式的共享请求执行器，Cookie 保存在每个源独立的 WebView Profile。 */
-private class AndroidSourceBrowser(private val context: Context) : SourceBrowser {
+internal class AndroidSourceBrowser(private val context: Context, private val singleRoot: android.widget.FrameLayout? = null) : SourceBrowser {
+    private var compat: SingleProfileClient? = null
+    private var singleKey: String? = null
     private val maxEntries = 3
     private val idleEvictMs = 30_000L
     private val handler = Handler(Looper.getMainLooper())
@@ -158,25 +160,27 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
     private val admission = ArrayDeque<Admission>()
     private var drainingAdmission = false
 
-    fun attach(owner: android.app.Activity) = handler.post {
+    fun attach(owner: android.app.Activity?) = handler.post {
+        compat?.visible(true, owner?.window?.decorView?.windowToken)
         if (backgroundSince != 0L) {
             hiddenMillis += SystemClock.elapsedRealtime() - backgroundSince
             backgroundSince = 0L
             foregroundEpoch++
         }
-        activity = java.lang.ref.WeakReference(owner)
+        activity = owner?.let { java.lang.ref.WeakReference(it) }
         entries.values.toList().forEach { entry ->
             mount(entry.view)
             entry.view.url?.let { observeEntryChallenge(entry, it) }
         }
     }
     fun detach() = handler.post {
+        compat?.visible(false)
         if (backgroundSince == 0L) backgroundSince = SystemClock.elapsedRealtime()
         entries.values.forEach { (it.view.parent as? android.view.ViewGroup)?.removeView(it.view) }
         activity = null
     }
     private fun mount(view: WebView) {
-        val root = activity?.get()?.findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
+        val root = singleRoot ?: activity?.get()?.findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
         if (view.parent === root) return
         (view.parent as? android.view.ViewGroup)?.removeView(view)
         root.addView(view, 0, android.view.ViewGroup.LayoutParams(-1, -1))
@@ -204,7 +208,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         val source: String,
         val mediaSession: String?,
         val view: WebView,
-        val profile: String,
+        val profile: String?,
         var origin: String? = null,
         var userAgent: String? = null,
         var lastSeedSignature: String? = null,
@@ -230,6 +234,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
 
     fun clearSource(source: String) {
         handler.post {
+            compat?.clear(source)
             val queued = admission.filter { it.source == source }
             admission.removeAll { it.source == source }
             queued.forEach { it.result.complete("{\"error\":\"CANCELLED\"}") }
@@ -246,6 +251,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             val sessionKey = "$source\u0000$closeSession"
             closedMediaSessions.add(sessionKey)
             handler.post {
+                compat?.clear(source, closeSession)
                 entries.entries.filter { it.value.source == source && it.value.mediaSession == closeSession }
                     .map { it.key }.forEach { key -> entries.remove(key)?.let(::destroyEntry) }
                 handler.postDelayed({ closedMediaSessions.remove(sessionKey) }, 60_000L)
@@ -274,7 +280,8 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             // budget. Lifecycle recovery shares it; the outer hard limit still applies.
             val deadline = java.util.concurrent.atomic.AtomicLong(0L)
             val epoch = foregroundEpoch
-            val mayRecover = input.optBoolean("foregroundRecovery") && !input.has("mediaSession")
+            // 子进程只负责一次读取，跨前后台的恢复由主进程统一调度。
+            val mayRecover = singleRoot == null && input.optBoolean("foregroundRecovery") && !input.has("mediaSession")
             fun submit(retry: Boolean) {
                 if (result.isDone || closed) {
                     result.complete("{\"error\":\"CANCELLED\"}")
@@ -349,6 +356,21 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
                 input.has("documentDomains") -> "\u0000image"
                 else -> ""
             }
+            if (singleRoot != null) {
+                // 单配置子进程在整个生命周期内只允许一个隔离键，包含媒体会话和文档类型。
+                if (singleKey != null && singleKey != baseKey) {
+                    result.complete("{\"error\":\"BLOCKED\"}")
+                    return
+                }
+                singleKey = baseKey
+            } else if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                val client = compat ?: SingleProfileClient(context, handler).also {
+                    compat = it
+                    it.visible(backgroundSince == 0L, activity?.get()?.window?.decorView?.windowToken)
+                }
+                client.submit(source, baseKey, mediaSession, input, result)
+                return
+            }
             val old = entries[baseKey]
             if (input.optBoolean("resetContext") && old != null) {
                 if (old.inFlight > 0 || old.seeding) {
@@ -362,10 +384,6 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             }
             val entryKey = baseKey
             val entry = entries[entryKey] ?: run {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    result.complete("{\"error\":\"UNSUPPORTED\"}")
-                    return
-                }
                 evictExcess()
                 if (entries.size >= maxEntries) {
                     if (admission.none { it.result === result }) {
@@ -493,7 +511,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             onDone()
             return
         }
-        val manager = WebViewCompat.getProfile(entry.view).cookieManager
+        val manager = entry.view.sourceCookieManager()
         fun seeded(success: Boolean) {
             if (closed || entries[entry.key] !== entry) return
             entry.seeding = false
@@ -641,12 +659,12 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
         entry.view.stopLoading()
         (entry.view.parent as? android.view.ViewGroup)?.removeView(entry.view)
         entry.view.destroy()
-        PlayerProfiles.release(entry.profile, context)
+        entry.profile?.let { PlayerProfiles.release(it, context) }
     }
 
     private fun create(entryKey: String, source: String, mediaSession: String?): Entry {
-        val view = WebView(context)
-        val profile = PlayerProfiles.open(view)
+        val view = if (singleRoot != null) SingleProfileWebView(context) else WebView(context)
+        val profile = if (singleRoot != null) null else PlayerProfiles.open(view)
         installChallengeInput(view)
         lateinit var entry: Entry
         view.visibility = View.VISIBLE
@@ -659,7 +677,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
             allowFileAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        WebViewCompat.getProfile(view).cookieManager.setAcceptThirdPartyCookies(view, false)
+        view.sourceCookieManager().setAcceptThirdPartyCookies(view, false)
         view.addJavascriptInterface(object {
             @JavascriptInterface
             fun finish(token: String, payload: String) {
@@ -1411,6 +1429,7 @@ private class AndroidSourceBrowser(private val context: Context) : SourceBrowser
     fun close() {
         closed = true
         handler.post {
+            compat?.close()
             handler.removeCallbacks(reapRunnable)
             pendingTasks.clear()
             pending.values.forEach { it.complete("{\"error\":\"CANCELLED\"}") }
@@ -1460,10 +1479,10 @@ internal class PositionWriter(val context: Context, val key: ChapterKey, val tit
     fun close() { scope.launch { store?.close(); store = null; scope.cancel() } }
 }
 
-private enum class VideoDisplay { Inline, Portrait, Landscape }
+internal enum class VideoDisplay { Inline, Portrait, Landscape }
 
 /** 进入全屏前的系统栏可见性：横竖屏全屏互切或全屏中换集时沿用，回到内联时按它恢复。 */
-private class SystemBarMemory {
+internal class SystemBarMemory {
     var recorded = false
     var status = true
     var navigation = true
@@ -1484,31 +1503,34 @@ internal fun VideoReader(store: ProgressStore, work: LibraryWork, chapter: Offli
                          select: (String) -> Unit, back: () -> Unit, description: String = "", clipSeed:JSONObject?=null,
                          queue: VideoQueueActions? = null) {
     var display by rememberSaveable(work.source,work.workId) { mutableStateOf(VideoDisplay.Inline) }
-    if (display!=VideoDisplay.Inline && work.contentDomain=="aiDrama" && !work.downloaded && work.chapters.size>1 && clipSeed!=null) {
-        val clips=remember(work,clipSeed) { work.chapters.map { MovieClip(work.workId,it.id,it.title,clipSeed) } }
+    if (display!=VideoDisplay.Inline && work.contentDomain=="aiDrama" && !work.downloaded && work.chapters.size>1) {
+        val seed = clipSeed ?: JSONObject().put("id", work.workId).put("title", work.title)
+        val clips=remember(work,seed) { work.chapters.map { MovieClip(work.workId,it.id,it.title,seed) } }
         var current by rememberSaveable(work.source,work.workId) { mutableStateOf(chapter.id) }
-        VerticalMovies(store,work.source,clips,clips.indexOfFirst { it.episode==chapter.id },true,prefs,{},{
+        VerticalMovies(store,work.source,clips,clips.indexOfFirst { it.episode==chapter.id }.coerceAtLeast(0),true,prefs,{},{
             display=VideoDisplay.Inline
             if(current!=chapter.id) select(current)
-        },focused={ current=it.episode })
+        },focused={ current=it.episode }, scopeTitle = work.title, dramaWork = work)
         return
     }
     // 倍速跟随作品保留：换集会重建播放器，选好的倍速不应回到 1 倍。
     var speed by rememberSaveable(work.source,work.workId) { mutableFloatStateOf(1f) }
     val barMemory = remember(work.source,work.workId) { SystemBarMemory() }
     key(work.source,work.workId,chapter.id) {
-        ChapterVideo(store,work,chapter,prefs,select,back,description,display,{display=it},queue,speed,{ speed=it },barMemory)
+        ChapterVideo(store,work,chapter,prefs,select,back,description,clipSeed,display,{display=it},queue,speed,{ speed=it },barMemory)
     }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineChapter,prefs:ReaderPreferences,
-                         select:(String)->Unit,back:()->Unit,description:String,displayMode:VideoDisplay,
+                         select:(String)->Unit,back:()->Unit,description:String,detail:JSONObject?,displayMode:VideoDisplay,
                          changeDisplay:(VideoDisplay)->Unit, queue: VideoQueueActions?,
                          speed: Float, changeSpeed: (Float) -> Unit, barMemory: SystemBarMemory) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val appLocked = LocalAppLocked.current
+    val windowFocusCount = LocalWindowFocusCount.current
     val scope = rememberCoroutineScope()
     val key = remember { ChapterKey(work.source, work.workId, chapter.id) }
     val writer = remember { PositionWriter(context, key, chapter.title, prefs.incognito || queue?.canSave?.invoke() == false) }
@@ -1519,8 +1541,13 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     var positionLoaded by remember { mutableStateOf(false) }
     var wantedPlay by remember { mutableStateOf(true) }
     var ready by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(false) }
+    var stallRecoveries by remember { mutableIntStateOf(0) }
+    var triedLines by remember { mutableStateOf(emptySet<Int>()) }
+    var episodeSheetOpen by remember { mutableStateOf(false) }
     var lines by remember { mutableStateOf<VideoLines?>(null) }
     var web by remember { mutableStateOf<WebPlayback?>(null) }
+    var fallbackWeb by remember { mutableStateOf<WebPlayback?>(null) }
     var options by remember { mutableStateOf(emptyList<VideoLine>()) }
     var local by remember { mutableStateOf<BundleFile?>(null) }
     var line by remember { mutableIntStateOf(-1) }
@@ -1567,7 +1594,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     var unmutedVolume by rememberSaveable { mutableFloatStateOf(1f) }
     fun changeVolume(level:Float) {
         val max=audio.getStreamMaxVolume(stream)
-        audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0)
+        runCatching { audio.setStreamVolume(stream,Math.round(level.coerceIn(0f,1f)*max),0) }
     }
     fun mute() {
         val actual=streamVolume()
@@ -1577,7 +1604,15 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     val activity = LocalContext.current.activity()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val multiWindow = remember(activity, configuration) { activity?.isInMultiWindowMode == true }
-    DisposableEffect(activity, displayMode, multiWindow) {
+    // 网页视频全屏期间跟随设备横竖屏更新系统栏形态
+    LaunchedEffect(web, fullscreen, configuration.orientation) {
+        if (web != null && fullscreen) {
+            val desired = if (configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                VideoDisplay.Landscape else VideoDisplay.Portrait
+            if (displayMode != desired) changeDisplay(desired)
+        }
+    }
+    DisposableEffect(activity, displayMode, multiWindow, windowFocusCount) {
         if (!fullscreen || activity == null) {
             barMemory.recorded = false
             return@DisposableEffect onDispose {}
@@ -1597,15 +1632,18 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             barMemory.recorded = true
         }
         val behavior = bars.systemBarsBehavior
+        val prevLightNav = bars.isAppearanceLightNavigationBars
         val orientation = activity.requestedOrientation
         val rotate = web == null && !multiWindow
         if (rotate) activity.requestedOrientation = if (portrait) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.isAppearanceLightNavigationBars = false
         bars.hide(barTypes)
         onDispose {
             if (rotate) activity.requestedOrientation = orientation
             bars.systemBarsBehavior = behavior
+            bars.isAppearanceLightNavigationBars = prevLightNav
             if (barMemory.status) bars.show(status)
             if (barMemory.navigation) bars.show(nav)
         }
@@ -1638,15 +1676,20 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) ready = true
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) {
+                    ready = true
+                    stallRecoveries = 0
+                }
                 if (state == Player.STATE_ENDED) {
                     val pending = save()
-                    val actions = queueActions
-                    if (actions != null && player.playWhenReady && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                        val nextChapter = work.chapters.getOrNull(work.chapters.indexOf(chapter) + 1)
-                        scope.launch {
-                            if (pending?.await() != false && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                                if (nextChapter != null) selectChapter(nextChapter.id) else queueActions?.next?.invoke()
+                    if (player.playWhenReady && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        val nextChapter = work.chapters.getOrNull(work.chapters.indexOfFirst { it.id == chapter.id } + 1)
+                        if (nextChapter != null || queueActions?.next != null) {
+                            scope.launch {
+                                if (pending?.await() != false && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                    if (nextChapter != null) selectChapter(nextChapter.id) else queueActions?.next?.invoke()
+                                }
                             }
                         }
                     }
@@ -1657,6 +1700,19 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && !seeking.get()) save()
             }
             override fun onPlayerError(failure: PlaybackException) {
+                // 优先尝试剩余候选线路，其次尝试回退网页播放（对齐 v0.15.6）
+                val nextLine = options.indices.firstOrNull { it != line && it !in triedLines }
+                if (!ready && nextLine != null && lines != null) {
+                    triedLines = triedLines + line
+                    line = nextLine
+                    return
+                }
+                val webFallback = fallbackWeb
+                if (!ready && web == null && webFallback != null) {
+                    web = webFallback
+                    error = null
+                    return
+                }
                 try {
                     playingRoute?.checkStream()
                     error = "媒体播放失败"
@@ -1673,7 +1729,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                     player.pause()
                     save()
                 }
-                Lifecycle.Event.ON_START -> if (player.currentMediaItem != null) player.playWhenReady = wantedPlay
+                Lifecycle.Event.ON_START -> if (player.currentMediaItem != null && !appLocked) player.playWhenReady = wantedPlay
                 else -> Unit
             }
         }
@@ -1685,6 +1741,28 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             lifecycle.removeObserver(observer)
             player.release()
             writer.close()
+        }
+    }
+    LaunchedEffect(appLocked) {
+        if (appLocked) {
+            if (player.currentMediaItem != null) wantedPlay = player.playWhenReady
+            player.pause()
+            save()
+        } else if (player.currentMediaItem != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            player.playWhenReady = wantedPlay
+        }
+    }
+    // 8 秒持续缓冲自动恢复（最多 2 次，对齐 v0.15.6 video_session.dart）
+    LaunchedEffect(buffering, ready, stallRecoveries, appLocked) {
+        if (buffering && ready && !appLocked && stallRecoveries < 2 && player.playWhenReady) {
+            delay(8000)
+            if (buffering && player.playWhenReady && !appLocked) {
+                stallRecoveries++
+                val pos = player.currentPosition
+                player.pause()
+                player.seekTo(pos)
+                player.play()
+            }
         }
     }
     LaunchedEffect(player) {
@@ -1709,7 +1787,10 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                 }
                 val available = acquired!!.options()
                 val restored = restoredVideoLine(available, options.getOrNull(line), line)
-                web = acquired.webPlayback()
+                val wb = acquired.webPlayback()
+                fallbackWeb = wb
+                web = if (available.isEmpty()) wb else null
+                triedLines = emptySet()
                 options = available
                 lines = acquired
                 line = restored
@@ -1728,6 +1809,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             withContext(NonCancellable) { cancellation.cancelAndJoin() }
             lines = null
             web = null
+            fallbackWeb = null
             local = null
             acquired?.close()
             request.close()
@@ -1760,10 +1842,28 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             awaitCancellation()
         } catch (cancel: CancellationException) { throw cancel }
         catch (failure: SourceFailure) {
-            needsConfirmation = failure is SourceFailure.ConfirmationRequired
-            error = sourceMessage(failure)
+            val nextLine = options.indices.firstOrNull { it != line && it !in triedLines }
+            if (nextLine != null && lines != null && failure !is SourceFailure.ConfirmationRequired) {
+                triedLines = triedLines + line
+                line = nextLine
+            } else if (fallbackWeb != null && failure !is SourceFailure.ConfirmationRequired) {
+                web = fallbackWeb
+                error = null
+            } else {
+                needsConfirmation = failure is SourceFailure.ConfirmationRequired
+                error = sourceMessage(failure)
+            }
         }
-        catch (_: Exception) { error = "媒体播放失败" }
+        catch (_: Exception) {
+            val nextLine = options.indices.firstOrNull { it != line && it !in triedLines }
+            if (nextLine != null && lines != null) {
+                triedLines = triedLines + line
+                line = nextLine
+            } else if (fallbackWeb != null) {
+                web = fallbackWeb
+                error = null
+            } else error = "媒体播放失败"
+        }
         finally {
             request.cancel()
             withContext(NonCancellable) { cancellation.cancelAndJoin() }
@@ -1801,8 +1901,99 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
         } else if (!fullscreen) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             ParkBackButton(prefs) { leave(back) }
-            ParkBarTitle(chapter.title)
+            ParkBarTitle(prefs.tr("播放"))
+            PageTranslationAction(prefs, translation, true) { translation = it }
             queue?.let { ParkTool(it.label, onClick = it.open) }
+        }
+        val activeTranslation = translation.enabled(prefs)
+        val detailsBody: @Composable ColumnScope.() -> Unit = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(ParkGap.page),
+                verticalArrangement = Arrangement.spacedBy(ParkGap.m),
+            ) {
+                RemoteText(
+                    work.title,
+                    activeTranslation,
+                    prefs,
+                    MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
+                    selectable = true,
+                )
+                val authors = remember(detail) {
+                    val list = detail?.optJSONArray("authors")?.strings().orEmpty()
+                    if (list.isNotEmpty()) list else listOfNotNull(detail?.optString("author")?.takeIf(String::isNotBlank))
+                }
+                if (authors.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+                        verticalArrangement = Arrangement.spacedBy(ParkGap.xs),
+                    ) {
+                        for (author in authors) {
+                            Surface(
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    author,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (work.chapters.size > 1) {
+                    OutlinedButton(onClick = { episodeSheetOpen = true }) {
+                        Icon(painterResource(R.drawable.video_episodes), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(ParkGap.xs))
+                        Text("${prefs.tr("选集")} · ${chapter.title}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+                val metaParts = buildList {
+                    detail?.optLong("views")?.takeIf { it > 0 }?.let { add(prefs.tr("{count} 次观看", mapOf("count" to it.toString()))) }
+                    detail?.optString("uploaded")?.takeIf(String::isNotBlank)?.let { add(it) }
+                    if (work.downloaded) add(prefs.tr("离线播放"))
+                    options.getOrNull(line)?.label?.takeIf(String::isNotBlank)?.let { add(it) }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val descText = description.ifBlank { detail?.optString("description").orEmpty() }
+                if (descText.isNotBlank()) {
+                    var descExpanded by rememberSaveable(work.workId) { mutableStateOf(false) }
+                    var descOverflow by remember { mutableStateOf(false) }
+                    Column(verticalArrangement = Arrangement.spacedBy(ParkGap.xs)) {
+                        RemoteText(
+                            descText,
+                            activeTranslation,
+                            prefs,
+                            MaterialTheme.typography.bodyMedium,
+                            maxLines = if (descExpanded) Int.MAX_VALUE else 3,
+                            selectable = descExpanded,
+                            onOverflow = { if (it) descOverflow = true },
+                        )
+                        if (descOverflow || descExpanded) {
+                            TextButton(
+                                onClick = { descExpanded = !descExpanded },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(prefs.tr(if (descExpanded) "收起简介" else "展开简介"))
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (error == null && webTarget != null) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -1822,14 +2013,7 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                             }, onFailure = { error = it })
                         }
                     }
-                    if (!fullscreen) Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        RemoteText(work.title, translation.enabled(prefs), prefs,
-                            MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif))
-                        if (description.isNotBlank()) {
-                            Spacer(Modifier.height(12.dp))
-                            RemoteText(description, translation.enabled(prefs), prefs, MaterialTheme.typography.bodyMedium)
-                        }
-                    }
+                    if (!fullscreen) detailsBody()
                 }
             }
         } else if (error == null) {
@@ -1853,56 +2037,71 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
             val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
             val keyTarget = remember { java.util.concurrent.atomic.AtomicReference<VideoControls?>() }
             LaunchedEffect(Unit) { runCatching { keyFocus.requestFocus() } }
-            Box(Modifier.fillMaxWidth().weight(1f)
-                .onKeyEvent { keyTarget.get()?.handleKey(it.nativeKeyEvent) == true }
-                .focusRequester(keyFocus)
-                .focusable()) {
-                AndroidView(factory = { _ ->
-                    VideoControls(
-                        hostActivity, player,
-                        { prefs.tr(it) },
-                        { key, params -> prefs.tr(key, params) },
-                        { prefs.videoLongPressSpeed.toFloat() },
-                        { prefs.videoDoubleTapSeekSeconds * 1000L },
-                        menuColors,
-                    ).apply {
-                        onFullscreen = { expanded ->
-                            val size = player.videoSize
-                            changeDisplay(when {
-                                !expanded -> VideoDisplay.Inline
-                                size.width > 0 && size.width * size.pixelWidthHeightRatio < size.height -> VideoDisplay.Portrait
-                                else -> VideoDisplay.Landscape
-                            })
-                        }
-                        onRotate = { changeDisplay(if (hostActivity.resources.configuration.orientation ==
-                            android.content.res.Configuration.ORIENTATION_LANDSCAPE) VideoDisplay.Portrait else VideoDisplay.Landscape) }
-                        onEpisode = { index -> work.chapters.getOrNull(index)?.let { target -> leave { select(target.id) } } }
-                        onQuality = { index -> switchLine(index) }
-                        onSpeed = { changeSpeed(it) }
-                        onScrub = { active ->
-                            seeking.set(active)
-                            if (!active) save()
-                        }
-                        this.volume = ::streamVolume
-                        this.changeVolume = ::changeVolume
-                        this.mute = ::mute
-                        setOffline(work.downloaded)
-                        keyTarget.set(this)
-                    }.view.apply { onTouchDown = { runCatching { keyFocus.requestFocus() } } }
-                }, update = { view ->
-                    view.controls?.apply {
-                        setTitle(chapter.title)
-                        setEpisodes(chapterTitles, chapterIndex)
-                        setQualities(if (lines != null) qualityLabels else emptyList(), line)
-                        setQueue(queue?.label, queue?.open)
-                        setSpeed(speed)
-                        setFullscreen(fullscreen)
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val stageHeight = minOf(maxWidth * 9 / 16, maxHeight * 0.60f)
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(stageHeight))
+                            .onKeyEvent { keyTarget.get()?.handleKey(it.nativeKeyEvent) == true }
+                            .focusRequester(keyFocus)
+                            .focusable()
+                    ) {
+                        AndroidView(factory = { _ ->
+                            VideoControls(
+                                hostActivity, player,
+                                { prefs.tr(it) },
+                                { key, params -> prefs.tr(key, params) },
+                                { prefs.videoLongPressSpeed.toFloat() },
+                                { prefs.videoDoubleTapSeekSeconds * 1000L },
+                                menuColors,
+                            ).apply {
+                                onFullscreen = { expanded ->
+                                    val size = player.videoSize
+                                    changeDisplay(when {
+                                        !expanded -> VideoDisplay.Inline
+                                        size.width > 0 && size.width * size.pixelWidthHeightRatio < size.height -> VideoDisplay.Portrait
+                                        else -> VideoDisplay.Landscape
+                                    })
+                                }
+                                onRotate = { changeDisplay(if (hostActivity.resources.configuration.orientation ==
+                                    android.content.res.Configuration.ORIENTATION_LANDSCAPE) VideoDisplay.Portrait else VideoDisplay.Landscape) }
+                                onEpisode = { index -> work.chapters.getOrNull(index)?.let { target -> leave { select(target.id) } } }
+                                onOpenEpisodesSheet = { episodeSheetOpen = true }
+                                onQuality = { index -> switchLine(index) }
+                                onSpeed = { changeSpeed(it) }
+                                onScrub = { active ->
+                                    seeking.set(active)
+                                    if (!active) save()
+                                }
+                                this.volume = ::streamVolume
+                                this.changeVolume = ::changeVolume
+                                this.mute = ::mute
+                                setOffline(work.downloaded)
+                                keyTarget.set(this)
+                            }.view.apply { onTouchDown = { runCatching { keyFocus.requestFocus() } } }
+                        }, update = { view ->
+                            view.controls?.apply {
+                                setColors(menuColors)
+                                setTitle(work.title)
+                                setEpisodes(chapterTitles, chapterIndex)
+                                setQualities(if (lines != null) qualityLabels else emptyList(), line)
+                                setQueue(queue?.label, queue?.open)
+                                setQueueSteps(
+                                    queue?.previous?.let { prev -> { leave(prev) } },
+                                    queue?.next?.let { next -> { leave(next) } },
+                                )
+                                setLoading(!ready && error == null)
+                                setSpeed(speed)
+                                setFullscreen(fullscreen)
+                            }
+                        }, onRelease = {
+                            keyTarget.set(null)
+                            it.onTouchDown = null
+                            it.controls?.release()
+                        }, modifier = Modifier.fillMaxSize())
                     }
-                }, onRelease = {
-                    keyTarget.set(null)
-                    it.onTouchDown = null
-                    it.controls?.release()
-                }, modifier = Modifier.fillMaxSize())
+                    if (!fullscreen) detailsBody()
+                }
             }
         } else {
             fun retryPlayback() {
@@ -1963,6 +2162,138 @@ private fun ChapterVideo(store:ProgressStore,work:LibraryWork,chapter:OfflineCha
                         switchLine(index)
                     }) }
                 }
+            }
+        }
+        if (episodeSheetOpen && work.chapters.size > 1) {
+            VideoEpisodeSheet(
+                store = store,
+                work = work,
+                currentChapterId = chapter.id,
+                prefs = prefs,
+                translate = translation.enabled(prefs),
+                dismiss = { episodeSheetOpen = false },
+                onSelect = { targetId ->
+                    episodeSheetOpen = false
+                    if (targetId != chapter.id) leave { select(targetId) }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Direct Compose port of v0.15.6 `VideoEpisodeSheet` (`lib/ui/video/video_episode_sheet.dart`):
+ * Adaptive bottom sheet (75% height), active play icon, translated title, `看到 m:ss` resume subtitle,
+ * and `已下载` status badge.
+ */
+@Composable
+internal fun VideoEpisodeSheet(
+    store: ProgressStore,
+    work: LibraryWork,
+    currentChapterId: String,
+    prefs: ReaderPreferences,
+    translate: Boolean,
+    dismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val progressMap by produceState(emptyMap<String, Long>(), work.source, work.workId) {
+        value = runCatching {
+            withContext(Dispatchers.IO) {
+                work.chapters.mapNotNull { ch ->
+                    val pos = store.read(ChapterKey(work.source, work.workId, ch.id))?.positionSeconds ?: 0L
+                    if (pos > 0L) ch.id to pos else null
+                }.toMap()
+            }
+        }.getOrDefault(emptyMap())
+    }
+    val downloadedIds by produceState(emptySet<String>(), work.source, work.workId) {
+        value = runCatching {
+            withContext(Dispatchers.IO) {
+                if (work.downloaded) work.chapters.map { it.id }.toSet()
+                else work.chapters.filter { ch ->
+                    runCatching { store.videoFile(ChapterKey(work.source, work.workId, ch.id)) }.isSuccess
+                }.map { it.id }.toSet()
+            }
+        }.getOrDefault(emptySet())
+    }
+    val initialIdx = remember(work.chapters, currentChapterId) {
+        work.chapters.indexOfFirst { it.id == currentChapterId }.coerceAtLeast(0)
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (initialIdx - 2).coerceAtLeast(0))
+
+    AdaptiveSheet(onDismiss = dismiss, prefs = prefs, maxHeightFraction = 0.75f) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = ParkGap.page, end = ParkGap.xs, top = ParkGap.xs),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(
+                prefs.tr("选集"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = dismiss) {
+                Icon(painterResource(R.drawable.close_action), prefs.tr("关闭"))
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        androidx.compose.foundation.lazy.LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            contentPadding = PaddingValues(bottom = ParkGap.page),
+        ) {
+            items(work.chapters.size, key = { work.chapters[it].id }) { idx ->
+                val ep = work.chapters[idx]
+                val active = ep.id == currentChapterId
+                val sec = progressMap[ep.id]
+                val offline = ep.id in downloadedIds
+                val colors = MaterialTheme.colorScheme
+                ListItem(
+                    colors = ListItemDefaults.colors(
+                        containerColor = if (active) colors.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                        headlineColor = if (active) colors.onSecondaryContainer else colors.onSurface,
+                        leadingIconColor = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    ),
+                    modifier = Modifier.clickable { onSelect(ep.id) },
+                    leadingContent = {
+                        Icon(
+                            painterResource(if (active) R.drawable.play_action else R.drawable.play_circle),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    headlineContent = {
+                        if (translate) {
+                            RemoteText(
+                                ep.title, true, prefs,
+                                maxLines = 2, cardTitle = true, silentFailure = true,
+                            )
+                        } else {
+                            Text(ep.title, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    },
+                    supportingContent = sec?.let { s ->
+                        {
+                            val mins = (s / 60L).toString()
+                            val secs = (s % 60L).toString().padStart(2, '0')
+                            Text(
+                                prefs.tr("看到 {value0}:{value1}", mapOf("value0" to mins, "value1" to secs)),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    },
+                    trailingContent = if (offline) {
+                        {
+                            Text(
+                                prefs.tr("已下载"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    } else null,
+                )
             }
         }
     }

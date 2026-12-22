@@ -85,7 +85,7 @@ internal fun UseReaderToolbar() {
     }
 }
 
-private val LocalReaderToolbar=staticCompositionLocalOf<((Boolean)->Unit)?> { null }
+internal val LocalReaderToolbar=staticCompositionLocalOf<((Boolean)->Unit)?> { null }
 
 private class DetailToolbar(val title: String?, val actions: @Composable () -> Unit)
 private val LocalDetailActions = compositionLocalOf<MutableState<DetailToolbar?>?> { null }
@@ -192,7 +192,7 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
             return@Column
         }
         if (failed) { Failure("站点加载失败，请重试",prefs::tr) { attempt++ }; return@Column }
-        val baseline = sources ?: run { CircularProgressIndicator(); return@Column }
+        val baseline = sources ?: run { PageLoading(); return@Column }
         val catalog = remember(baseline,prefs.displayOrder.results) { prefs.displayOrder.apply(baseline) }
         randomSite?.let { selected ->
             val row=catalog.find { it.optString("key")==selected }
@@ -215,10 +215,10 @@ internal fun Discovery(store: ProgressStore, prefs: ReaderPreferences, initialSo
                 } catch(e:CancellationException){throw e}
                 catch(e:Exception){problem=sourceMessage(e)}
             }
-            problem?.let { SourceReadFailure(selected,it,prefs){retry++} } ?: CircularProgressIndicator()
+            problem?.let { SourceReadFailure(selected,it,prefs){retry++} } ?: PageLoading()
             return@Column
         }
-        if(reverse){ReverseSearch(store,prefs,catalog);return@Column}
+        if(reverse){ReverseSearch(store,prefs,catalog,manageSites);return@Column}
         if(aggregate){
             AggregateSearch(store, prefs, catalog.filter { it.optBoolean("search") && !it.optBoolean("metadata") },
                 initialDomain = domain, referenceSites = catalog,
@@ -457,7 +457,7 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                 }
             }
         }
-        error?.let { Failure(it,prefs::tr){reload++} } ?: DetailLoading()
+        error?.let { Failure(it,prefs::tr){reload++} } ?: PageLoading()
         return
     }
     if(chart==null && (site.optBoolean("metadataOnly") || metadataView)) {
@@ -496,7 +496,8 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
     var feed by rememberSaveable { mutableStateOf(chart?.key ?: initialFeed ?: site.optString("defaultFeed").takeIf { f->feeds.any{it.optString("key")==f} }
         ?: feeds.firstOrNull()?.optString("key") ?: boards.firstOrNull()?.optString("key").orEmpty()) }
     var useInitialFilters by rememberSaveable { mutableStateOf(JSONObject(initialFilters).length() > 0) }
-    val searchOnly=dedicatedSearch || (postTarget==null && prefs.dataSavingMode=="super" && chart==null && searchLink==null && !metadataView)
+    var shortSearch by rememberSaveable(source) { mutableStateOf(false) }
+    val searchOnly=dedicatedSearch || shortSearch || (postTarget==null && prefs.dataSavingMode=="super" && chart==null && searchLink==null && !metadataView)
     val searching = query.isNotEmpty() || useInitialFilters || searchOnly
     val ranking = postTarget == null && !searching && (board || feeds.isEmpty() && boards.isNotEmpty())
     val metadata=metadataView || site.optBoolean("metadataOnly")
@@ -781,34 +782,93 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
         val chosen=selection.optJSONObject("options") ?: JSONObject()
         val params=JSONObject().put("page",number).put("cursor",token).put("options",chosen)
             .put("common",selection.optJSONObject("common") ?: JSONObject())
-        val route=when { !post->BrowseMethod.FEED;postTarget!=null->BrowseMethod.SUBSCRIPTION_POSTS;searching->BrowseMethod.SEARCH;else->BrowseMethod.FEED }
+        val route=when { postTarget!=null->BrowseMethod.SUBSCRIPTION_POSTS;searching->BrowseMethod.SEARCH;else->BrowseMethod.FEED }
         val args=when(route) {
             BrowseMethod.SUBSCRIPTION_POSTS -> JSONArray().put(postTarget).put(JSONObject().put("cursor",token ?: JSONObject.NULL))
             BrowseMethod.SEARCH -> JSONArray().put(params.put("filters",chosen).put("keyword",query))
             else -> JSONArray().put(feed).put(params)
         }
-        return JSONObject(siteReader.read(context){service,r->service.browse(source,route,args.toString(),r)})
-    }
-    if (short && id!=null) {
-        key(id) {
-            var seed by remember {mutableStateOf(preview ?: allRows.find{it.optString("id")==id})}
-            var problemSeed by remember {mutableStateOf<String?>(null)}
-            var fetchSeed by remember {mutableIntStateOf(0)}
-            LaunchedEffect(id,fetchSeed) {
-                if(seed==null) try {
-                    problemSeed=null
-                    seed=withContext(Dispatchers.IO){store.storedWork(source,id)?.let(::JSONObject)}
-                    if(seed==null) seed=JSONObject(siteReader.read(context){service,r->
-                        service.browse(source,BrowseMethod.DETAIL,JSONArray().put(id).toString(),r)
-                    })
-                } catch(e:CancellationException){throw e}
-                catch(e:Exception){problemSeed=sourceMessage(e)}
+        val raw = JSONObject(siteReader.read(context){service,r->service.browse(source,route,args.toString(),r)})
+        if (postTarget != null) {
+            val items = raw.optJSONArray("items")
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    item.put("presentation", "post")
+                    item.put("downloadScope", JSONObject().put("target", postTarget))
+                    if (item.optString("title").isBlank()) {
+                        item.put("title", item.optString("text").lineSequence().firstOrNull()?.take(120).orEmpty().ifBlank { item.optString("id") })
+                    }
+                }
             }
-            val dispatcher=androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-            val selected=seed
-            if(selected!=null) PostVideoSequence(store,prefs,source,allRows,delivered?.first ?: 0,cursor,
-                delivered==null || more,false,selected,false,{filter?.matchItem(source,it)},{n,t->moviePage(n,t,false)}) {dispatcher?.onBackPressed()}
-            else if(problemSeed!=null) Failure(problemSeed!!,prefs::tr){fetchSeed++} else CircularProgressIndicator()
+        }
+        return raw
+    }
+    BackHandler(shortSearch && id == null) { shortSearch = false; query = ""; input = androidx.compose.ui.text.input.TextFieldValue("") }
+    if (short && (id != null || (!searching && !shortSearch && postTarget == null && searchLink == null && chart == null && prefs.dataSavingMode != "super"))) {
+        val dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+        if (id != null) {
+            key(id) {
+                var seed by remember { mutableStateOf(preview ?: allRows.find { it.optString("id") == id }) }
+                var problemSeed by remember { mutableStateOf<String?>(null) }
+                var fetchSeed by remember { mutableIntStateOf(0) }
+                LaunchedEffect(id, fetchSeed) {
+                    if (seed == null) try {
+                        problemSeed = null
+                        seed = withContext(Dispatchers.IO) { store.storedWork(source, id)?.let(::JSONObject) }
+                        if (seed == null) seed = JSONObject(siteReader.read(context) { service, r ->
+                            service.browse(source, BrowseMethod.DETAIL, JSONArray().put(id).toString(), r)
+                        })
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { problemSeed = sourceMessage(e) }
+                }
+                val selected = seed
+                if (selected != null) PostVideoSequence(
+                    store = store,
+                    prefs = prefs,
+                    source = source,
+                    initialRows = allRows,
+                    initialPage = delivered?.first ?: 0,
+                    initialCursor = cursor,
+                    initialMore = delivered == null || more,
+                    post = false,
+                    initialItem = selected,
+                    requiresCursor = false,
+                    blocked = { filter?.matchItem(source, it) },
+                    load = { n, t -> moviePage(n, t, false) },
+                    scopeTitle = site.optString("name", source),
+                    site = site,
+                    images = images,
+                    catalog = catalog,
+                    onSearch = if (capabilities.optBoolean("search")) ({ shortSearch = true; dispatcher?.onBackPressed() }) else null,
+                    onOpenDetail = select,
+                    onSettingsChanged = { reload++ },
+                ) { dispatcher?.onBackPressed() }
+                else if (problemSeed != null) Failure(problemSeed!!, prefs::tr) { fetchSeed++ }
+                else PageLoading()
+            }
+        } else {
+            PostVideoSequence(
+                store = store,
+                prefs = prefs,
+                source = source,
+                initialRows = allRows,
+                initialPage = delivered?.first ?: 0,
+                initialCursor = cursor,
+                initialMore = delivered == null || more,
+                post = false,
+                initialItem = null,
+                requiresCursor = false,
+                blocked = { filter?.matchItem(source, it) },
+                load = { n, t -> moviePage(n, t, false) },
+                scopeTitle = site.optString("name", source),
+                site = site,
+                images = images,
+                catalog = catalog,
+                onSearch = if (capabilities.optBoolean("search")) ({ shortSearch = true }) else null,
+                onOpenDetail = select,
+                onSettingsChanged = { reload++ },
+            ) { dispatcher?.onBackPressed() }
         }
         return
     }
@@ -920,8 +980,26 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
             }
         }
     }
-    if (postScope && postMode) PostVideoSequence(store,prefs,source,allRows,delivered?.first ?: 0,cursor,delivered==null || more,
-        true,null,postTarget!=null,{filter?.matchItem(source,it)},{n,t->moviePage(n,t,true)}) {postMode=false}
+    if (postScope && postMode) PostVideoSequence(
+        store = store,
+        prefs = prefs,
+        source = source,
+        initialRows = allRows,
+        initialPage = delivered?.first ?: 0,
+        initialCursor = cursor,
+        initialMore = delivered == null || more,
+        post = true,
+        initialItem = null,
+        requiresCursor = postTarget != null,
+        blocked = { filter?.matchItem(source, it) },
+        load = { n, t -> moviePage(n, t, true) },
+        scopeTitle = if (searching) query else site.optString("name", source),
+        site = site,
+        images = images,
+        catalog = catalog,
+        onOpenDetail = { postMode = false; select(it) },
+        onSettingsChanged = { reload++ },
+    ) { postMode = false }
     if (postTarget != null) {
         Row(
             modifier = Modifier
@@ -1027,7 +1105,6 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                         for (row in group) {
                             val workId = row.optString("id")
                             val title = row.optString("title").ifBlank { row.optString("name") }
-                            val duration = if (authorGrid || live) "" else row.optString("duration").ifBlank { row.optString("length") }
                             val badge = if (authorGrid || live) "" else row.optString("badge").ifBlank {
                                 if (rankedFeed && row.has("rank")) prefs.tr("第 {rank} 名", mapOf("rank" to row.optString("rank"))) else ""
                             }
@@ -1043,45 +1120,16 @@ internal fun SiteBrowser(store:ProgressStore, prefs:ReaderPreferences, source:St
                                     )
                                     .padding(top = ParkGap.xs, bottom = if (authorGrid) ParkGap.l else ParkGap.m),
                             ) {
-                                val url = row.optString("cover")
-                                WorkCoverBox(
-                                    images = images,
-                                    url = url,
-                                    title = title,
-                                    kind = if (authorGrid) "video" else kind,
-                                    prefs = prefs,
-                                    aspect = gridAspect,
-                                    origin = origin,
-                                    favorite = progress.isFavorite(source, workId),
-                                    sourceBlurred = row.optBoolean("coverBlurred"),
-                                    live = !authorGrid && live,
-                                    duration = duration,
-                                    badge = badge,
-                                )
                                 if (authorGrid) {
+                                    WorkCoverBox(images, row.optString("cover"), title, "video", prefs, gridAspect,
+                                        row.optBoolean("coverBlurred"), live = false, origin = origin,
+                                        favorite = progress.isFavorite(source, workId))
                                     Spacer(Modifier.height(6.dp))
-                                    RemoteText(
-                                        title,
-                                        linkTranslation,
-                                        prefs,
-                                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif),
-                                        maxLines = 2,
-                                    )
-                                } else if (!live) {
-                                    Spacer(Modifier.height(ParkGap.s))
-                                    RemoteText(title, translated, prefs,
-                                        style = workTileTitleStyle(tileWidth),
-                                        maxLines = 2, minLines = 2, cardTitle = true)
-                                    val meta = remember(row, kind, category, prefs) { workCardMetadata(row, kind, category, prefs) }
-                                    if (meta.isNotEmpty()) {
-                                        Text(
-                                            text = meta,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    RemoteText(title, linkTranslation, prefs,
+                                        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif), maxLines = 2)
+                                } else {
+                                    BrowseTileContent(source, row, kind, category, images, prefs, gridAspect,
+                                        tileWidth, translated, origin, progress.isFavorite(source, workId), badge = badge)
                                 }
                             }
                         }

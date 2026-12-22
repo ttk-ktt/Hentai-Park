@@ -661,7 +661,7 @@ import SwiftUI
       if let original{
         Text(original).textSelection(.enabled)
         Text(tr("将关键词翻译为所选语言，同时搜索原词和译词并合并结果。")).font(.caption)
-        Text(tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption).foregroundStyle(.secondary)
+        Text(tr("内置翻译会将所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词发送至 Google 翻译。若遇限流或连接故障，相关文字会发送至微软翻译。命中当前语言词包的内容、账号凭据、Cookie 和阅读记录不会发送。")).font(.caption).foregroundStyle(.secondary)
       }
       if ready {
         List{
@@ -675,7 +675,7 @@ import SwiftUI
           .disabled(operation != nil || (original != nil && (selected.isEmpty || original?.isEmpty==true || library==nil)))
         if operation != nil {ProgressView()}
       }else if let error { Text(tr(error));Button(tr("重试")){self.error=nil;loadID+=1} }
-      else{ProgressView()}
+      else{ParkPageLoading()}
     }.padding().task(id:loadID){
       do{let words=try await session.searchTranslationTargets();try Task.checkCancellation();selected=Set(words);ready=true}
       catch{if !Task.isCancelled{self.error="保存失败，请重试"}}

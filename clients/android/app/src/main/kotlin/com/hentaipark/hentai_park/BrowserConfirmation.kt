@@ -4,7 +4,6 @@ import android.os.Handler
 import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.CookieManagerCompat
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
@@ -18,7 +17,7 @@ internal fun hasRequiredConfirmationCookies(view: WebView, url: String, conf: JS
     val required = conf.optJSONArray("requiredCookies") ?: return false
     if (required.length() == 0) return false
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return false
-    val cookieManager = WebViewCompat.getProfile(view).cookieManager
+    val cookieManager = view.sourceCookieManager()
     val present = CookieManagerCompat.getCookieInfo(cookieManager, url)
         .mapNotNull { line ->
             val pair = line.substringBefore(';')
@@ -98,7 +97,19 @@ internal fun runDeclarativeConfirmation(
             if (state.startsWith('READY:') && !($ready)({gate:conf.selector,ready:conf.readySelector})) return 'WAITING';
             return state;
         })()"""
+        var evalCompleted = false
+        val evalWatchdog = Runnable {
+            if (!evalCompleted && !expired()) {
+                evalCompleted = true
+                stableUrl = null
+                handler.postDelayed(::step, 250L)
+            }
+        }
+        handler.postDelayed(evalWatchdog, 5000L)
         view.evaluateJavascript(check) { raw ->
+            if (evalCompleted) return@evaluateJavascript
+            evalCompleted = true
+            handler.removeCallbacks(evalWatchdog)
             if (expired()) return@evaluateJavascript finish(false)
             val state = raw?.trim('"')
             // A navigation can start before the submit callback is delivered.

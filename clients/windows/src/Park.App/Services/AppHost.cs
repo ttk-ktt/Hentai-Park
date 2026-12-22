@@ -29,6 +29,7 @@ public sealed class AppHost
     public SourceManager Sources { get; private set; } = null!;
     public SubscriptionChecks Subscriptions { get; private set; } = null!;
     public WindowsNotifications Notifications { get; private set; } = null!;
+    internal Park.Native.Bindings.SourceService? TextService { get; private set; }
     public TavernModelService TavernModels { get; private set; } = null!;
     public DesktopShutdown Shutdown { get; private set; } = null!;
 
@@ -58,8 +59,6 @@ public sealed class AppHost
                 RebuildBlockEngine();
         };
 
-        Library = new LibraryStore(Database);
-
         Downloads = new DownloadCoordinator(Database);
         Cookies = new SourceCookieStore();
         await Cookies.LoadAllAsync();
@@ -72,13 +71,23 @@ public sealed class AppHost
             onPersist: (key, storeObj, flush) => Sources.HandleRuntimePersistAsync(key, storeObj, flush));
 
         Sources = new SourceManager(JsEngine, Http, Cookies);
+        Library = new LibraryStore(Database, key => Sources.GetSource(key)?.Manifest.Type);
         // 图片默认请求头和解密参数只存在于插件真实清单，静态站点索引不包含这些字段。
         Images = new ImagePipeline(Http, Sources.ReadImageManifestAsync);
         Images.BrowserImage = (source, uri, headers, ct) =>
             JsEngine.ReadBrowserImageAsync(source, uri, headers, Sources.HostWindowHandle, ct);
         await Sources.InitializeAsync();
         Notifications = new WindowsNotifications();
-        TavernModels = new TavernModelService();
+        // Translation and Tavern share the network runtime, with separate request credentials.
+        try
+        {
+            var polyfillsPath = Path.Combine(AppPaths.AssetsRoot, "runtime", "polyfills.js");
+            var polyfills = File.Exists(polyfillsPath) ? File.ReadAllText(polyfillsPath) : string.Empty;
+            TextService = new Park.Native.Bindings.SourceService(AppPaths.DataRoot, AppPaths.CacheDir,
+                polyfills, HttpProxy.Instance, Park.Native.WindowsTrust.Roots());
+        }
+        catch { TextService = null; }
+        TavernModels = new TavernModelService(TextService);
         Subscriptions = new SubscriptionChecks(Database, Sources);
         Subscriptions.ExplicitChanged += Notifications.ShowSubscriptionUpdate;
         Subscriptions.Start();
@@ -133,7 +142,7 @@ public sealed class AppHost
             {
                 await JsEngine.DisposeAsync();
                 Notifications.Dispose();
-                TavernModels.Dispose();
+                TextService?.Dispose();
                 Downloads.CloseGameStore();
                 Http.Dispose();
                 await Database.DisposeAsync();

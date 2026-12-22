@@ -95,6 +95,7 @@ export class SourceCatalog {
   private readonly covers=new Map<string,{url:string;expires:number}>();
   private readonly voiceCursors=new Map<string,{source:string;workId:string;directoryId:string;page:number;offset:number;upstream?:string;pending:Row[];hasNext:boolean;expires:number;limit:number;artifact:string;result?:Record<string,unknown>}>();
   private readonly requests=new SharedRequests<Row>();
+  private readonly details = new SharedRequests<{ work: Row; raw: Row }>();
   private readonly reverseCursors = new Map<string, ReverseCursor>();
   private readonly restoringPrivate = new Map<string,Promise<void>>();
   private readonly coverAuthorizations = new Map<string, string>();
@@ -176,7 +177,7 @@ export class SourceCatalog {
     if (!value.cover && Array.isArray(value.coverImages) && value.coverImages.length) value.cover = typeof value.coverImages[0] === 'string' ? value.coverImages[0] : object(value.coverImages[0]).url;
     const id = text(value.id ?? value.workId, 'id', 512);const previous=this.db.db.prepare('SELECT metadata_json,cover,summary,source_url,media_kind,category FROM works WHERE source=? AND work_id=?').get(source,id);if(value.cover==='')this.covers.delete(workIdentityKey({source,id}));if(typeof value.cover==='string'&&value.cover){const now=Date.now();if(this.covers.size>=5000){for(const [key,entry]of this.covers)if(entry.expires<now)this.covers.delete(key);while(this.covers.size>=5000)this.covers.delete(this.covers.keys().next().value!);}this.covers.set(workIdentityKey({source,id}),{url:value.cover,expires:now+30*60_000});}const title = text(value.title, 'title');
     const flags=manifest.capabilities??{};const snapshot:CapabilitySnapshot&CapabilitySet={...flags,feed:flags.feed===true,search:flags.search===true,detail:flags.detail===true,chapter:flags.chapter===true||flags.textChapter===true,videos:flags.videos===true,webVideo:flags.webVideo===true,reverseSearch:flags.reverseSearch===true,subscription:flags.subscription===true,ranking:flags.rankings===true,metadata:flags.metadataSearch===true||flags.metadataDetail===true,comments:flags.comments===true,album:flags.album===true,subscriptionUpdates:flags.subscriptionUpdates===true,postShortVideos:manifest.postShortVideos===true,metadataOnly:manifest.metadataOnly===true,reverseSearchOnly:manifest.reverseSearchOnly===true,rankingOnly:manifest.rankingOnly===true,capturedAt:new Date().toISOString(),sourceVersion:manifest.version};const kind = String(value.mediaKind ?? previous?.media_kind ?? manifest.type); if (!sourceContract.mediaKinds.includes(kind as never)) throw fail('PARSE');
-    const metadata:Row={...(previous?JSON.parse(String(previous.metadata_json??'{}')):{}),...publicMetadata(value)};if(value.tags!==undefined){if(!Array.isArray(value.tags)||value.tags.length>1000)throw fail('PARSE');const tags:WorkTag[]=[];for(const raw of value.tags){if(typeof raw==='string'){tags.push({label:text(raw,'tag'),source,keyword:raw});continue;}const group=object(raw);const members=Array.isArray(group.tags)?group.tags:[group];for(const member of members){const item=typeof member==='string'?{name:member}:object(member);const label=text(item.name??item.label,'tag.label');const keyword=item.keyword===undefined?undefined:item.keyword===''?'':text(item.keyword,'tag.keyword',512);const filters=item.filters&&typeof item.filters==='object'&&!Array.isArray(item.filters)?item.filters as WorkTag['filters']:undefined;const searchTerm = typeof item.searchTerm === 'string' && item.searchTerm.trim() && item.searchTerm.length <= 512 && !/[\u0000-\u001f\u007f]/.test(item.searchTerm) ? item.searchTerm : undefined;tags.push({label,source,keyword,searchTerm,namespace:typeof group.namespace==='string'?group.namespace:undefined,filters});}}metadata.tags=tags;}
+    const metadata:Row={...(previous?JSON.parse(String(previous.metadata_json??'{}')):{}),...publicMetadata(value)};if(value.tags!==undefined){if(!Array.isArray(value.tags)||value.tags.length>1000)throw fail('PARSE');const tags:WorkTag[]=[];for(const raw of value.tags){if(typeof raw==='string'){tags.push({label:text(raw,'tag'),source,keyword:raw});continue;}const group=object(raw);const members=Array.isArray(group.tags)?group.tags:[group];for(const member of members){const item=typeof member==='string'?{name:member}:object(member);const label=text(item.name??item.label,'tag.label');const keyword=item.keyword===undefined?undefined:item.keyword===''?'':text(item.keyword,'tag.keyword',512);const filters=item.filters&&typeof item.filters==='object'&&!Array.isArray(item.filters)?item.filters as WorkTag['filters']:undefined;const searchTerm = typeof item.searchTerm === 'string' && item.searchTerm.trim() && item.searchTerm.length <= 512 && !/[\u0000-\u001f\u007f]/.test(item.searchTerm) ? item.searchTerm : undefined;tags.push({label,source,keyword,searchTerm,groupLabel:Array.isArray(group.tags)&&typeof group.label==='string'?group.label:undefined,count:typeof item.count==='number'&&Number.isSafeInteger(item.count)&&item.count>=0?item.count:undefined,namespace:typeof group.namespace==='string'?group.namespace:undefined,filters});}}metadata.tags=tags;}
     if (value.tags !== undefined) {
       for (const [key, limit] of [['tagSearchMaxTerms', 1000], ['tagSearchMaxLength', 512]] as const) {
         const max = value[key];
@@ -198,7 +199,50 @@ export class SourceCatalog {
   }
   work(source: string, id: string): Row { const row = this.db.db.prepare('SELECT * FROM works WHERE source=? AND work_id=?').get(source,id); if (!row) throw fail('NOT_FOUND',404); return { ...JSON.parse(String(row.metadata_json ?? '{}')), source,workId:id,title:row.title,cover:row.cover,mediaKind:row.media_kind,category:row.category,summary:row.summary,sourceUrl:row.source_url,capabilities:JSON.parse(String(row.capability_json)),version:row.version,sourceVersion:row.source_version,updatedAt:row.updated_at,contentUpdatedAt:row.content_updated_at??null }; }
   presentWork(work:Row,sessionId:string):Row {const source=String(work.source),id=String(work.workId);const record=this.host.registry.get(source);const saved=this.db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(source);if(!record?.enabled||saved?.enabled===0)return {...work,cover:undefined};const stored=this.covers.get(workIdentityKey({source,id}));const url=stored&&stored.expires>Date.now()?stored.url:typeof work.cover==='string'?work.cover:undefined;if(!url&&work.coverAvailable!==true)return {...work,cover:undefined};const refresh=async()=>{if(work.presentation==='post'){const post=await this.reloadPost(source,id);const first=(post.media as Row[])[0];const preview=first?.preview??(first?.type==='image'?first.url:undefined);if(typeof preview!=='string')throw fail('NOT_FOUND',404);return preview;}await this.detail(source,id);const latest=this.covers.get(workIdentityKey({source,id}))?.url??this.work(source,id).cover;if(typeof latest!=='string'||!latest)throw fail('NOT_FOUND',404);return latest;};return {...work,cover:undefined,coverAuthorization:this.coverAuthorization(source,'cover:'+workIdentityKey({source,id}),url,sessionId,refresh)};}
-  async detail(source:string,workId:string,signal?:AbortSignal){return this.requests.run('detail:'+JSON.stringify([source,workId]),active=>this.loadDetail(source,workId,active),signal);}
+  async detail(source: string, workId: string, signal?: AbortSignal, sessionId?: string, visible?: (items: Row[]) => Row[]) {
+    const { work, raw } = await this.details.run(JSON.stringify([source, workId]),
+      active => this.loadDetail(source, workId, active), signal);
+    if (!sessionId) return work;
+    // Only the upstream request is shared. Signed covers never enter persisted metadata
+    // or cross sessions, and viewing a shelf does not overwrite the listed works.
+    const cards = (input: unknown) => {
+      if (!Array.isArray(input)) return [];
+      const items: Row[] = [];
+      for (const entry of input) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const row = entry as Row;
+        const id = row.workId ?? row.id;
+        if (typeof id !== 'string' || !id.trim() || id.length > 512 || (row.source != null && row.source !== source)) continue;
+        const first = Array.isArray(row.coverImages) ? row.coverImages[0] : undefined;
+        const cover = row.cover || (typeof first === 'string' ? first : first?.url);
+        const card: Row = {
+          source, workId: id, title: typeof row.title === 'string' && row.title.trim() ? row.title : id,
+          mediaKind: row.mediaKind || work.mediaKind, category: row.category || work.category,
+          capabilities: work.capabilities, coverBlurred: row.coverBlurred === true,
+          coverAspect: typeof row.coverAspect === 'number' ? row.coverAspect : undefined,
+          previewOnly: row.previewOnly === true,
+        };
+        for (const field of ['authors', 'tags', 'badge', 'duration', 'subtitle', 'workCode']) {
+          if (row[field] != null) card[field] = publicContentValue(row[field]);
+        }
+        if (typeof cover === 'string' && cover.trim()) {
+          card.coverAuthorization = this.coverAuthorization(source, 'cover:' + workIdentityKey({source, id}), cover, sessionId);
+        }
+        items.push(card);
+      }
+      return visible ? visible(items) : items;
+    };
+    const result = {...work};
+    for (const key of ['series', 'related']) {
+      if (Array.isArray(raw[key])) result[key] = cards(raw[key]);
+    }
+    if (Array.isArray(raw.relatedSections)) {
+      result.relatedSections = raw.relatedSections.map(section => ({
+        title: typeof section?.title === 'string' ? section.title : '', items: cards(section?.items),
+      }));
+    }
+    return result;
+  }
   private async loadDetail(source: string, workId: string, signal?: AbortSignal) {
     const manifest=this.manifest(source);const raw=object(await this.invoke(source,manifest.metadataOnly?'metadataDetail':'detail',{id:workId},signal));
     if (raw.id !== undefined && raw.id !== workId) throw fail('PARSE');
@@ -241,7 +285,7 @@ export class SourceCatalog {
       db.exec('ROLLBACK');
       throw error;
     }
-    return this.work(source,workId);
+    return { work: this.work(source,workId), raw };
   }
   async voiceDirectory(source:string,workId:string,directoryId:string|undefined,cursor:string|undefined,limit:number,signal?:AbortSignal){
     const root=object(this.work(source,workId).voiceRoot);const directory=directoryId??text(root.id,'voiceRoot.id',512);const artifact=this.registered(source).packagePath;
@@ -851,9 +895,9 @@ export class SourceCatalog {
       if(typeof current.parent==='string' && current.parent.length){scope+=" AND json_extract(node_metadata_json,'$.directoryId')=?";args.push(current.parent);}
       else {scope+=" AND chapter_id=?";args.push(chapterId);}
     }
-    const fields='SELECT chapter_id,title,node_type FROM chapters WHERE '+scope;
+    const fields='SELECT chapter_id,title,node_type,duration FROM chapters WHERE '+scope;
     const rows=this.db.db.prepare(fields+' ORDER BY sort,chapter_id LIMIT 201 OFFSET ?').all(...args,offset);
-    const publicRow=(row:Row|undefined)=>row?{chapterId:row.chapter_id,title:row.title,nodeType:row.node_type}:null;
+    const publicRow=(row:Row|undefined)=>row?{chapterId:row.chapter_id,title:row.title,nodeType:row.node_type,...(current.media_kind==='voice'?{duration:row.duration}:{})}:null;
     const prior=this.db.db.prepare(fields+' AND (sort<? OR sort=? AND chapter_id<?) ORDER BY sort DESC,chapter_id DESC LIMIT 1').get(...args,current.sort,current.sort,chapterId);
     const following=this.db.db.prepare(fields+' AND (sort>? OR sort=? AND chapter_id>?) ORDER BY sort,chapter_id LIMIT 1').get(...args,current.sort,current.sort,chapterId);
     return {previous:publicRow(prior),next:publicRow(following),items:rows.slice(0,200).map(publicRow),page:{nextCursor:rows.length>200?String(offset+200):null}};
@@ -872,7 +916,7 @@ export class SourceCatalog {
   }
   async comments(source:string,workId:string,request:Row,sessionId:string,signal?:AbortSignal){const work=this.db.db.prepare('SELECT 1 FROM works WHERE source=? AND work_id=?').get(source,workId)?this.work(source,workId):await this.detail(source,workId,signal);if(work.commentsAvailable===false)throw fail('UNSUPPORTED',422);const raw=await this.invoke(source,'comments',{id:workId,request},signal);return commentPage(raw,(url,key)=>this.authorization(source,'comments:'+JSON.stringify([workId,key]),url,sessionId,undefined,undefined,true));}
   async interact(source:string,workId:string,request:Row,signal?:AbortSignal){const result=await this.invoke(source,'interaction',{id:workId,request},signal);if(Buffer.byteLength(JSON.stringify(result))>128000)throw fail('PARSE');return {result:publicContentValue(result)};}
-  async related(source:string,workId:string,request:Row,sessionId:string,signal?:AbortSignal){const raw=await this.invoke(source,'related',{id:workId,request},signal);const row=Array.isArray(raw)?{items:raw,hasNext:false}:object(raw);if(!Array.isArray(row.items)||row.items.length>1000)throw fail('PARSE');return {items:row.items.map(value=>this.presentWork(this.persistWork(source,value),sessionId)),hasNext:row.hasNext===true,cursor:row.cursor,page:row.page};}
+  async related(source:string,workId:string,request:Row,sessionId:string,signal?:AbortSignal){const raw=await this.invoke(source,'related',{id:workId,request},signal);const row=Array.isArray(raw)?{items:raw,hasNext:false}:object(raw);if(!Array.isArray(row.items)||row.items.length>1000)throw fail('PARSE');return {items:row.items.map(value=>this.presentWork(this.persistWork(source,value),sessionId)),hasNext:row.hasNext===true,cursor:row.cursor,page:row.page,reset:row.reset===true};}
   private presentThumbnails(source:string,workId:string,values:Row[],sessionId:string){const sharedByUrl=new Map<string,ReturnType<SourceCatalog['authorization']>>();return values.map(item=>{const {url,...data}=item;const urlStr=String(url);let auth=sharedByUrl.get(urlStr);if(!auth){auth=this.authorization(source,'thumbnail:'+createHash('sha256').update(JSON.stringify([workId,urlStr])).digest('base64url'),urlStr,sessionId,undefined,undefined,true);sharedByUrl.set(urlStr,auth);}return {...data,mediaAuthorization:auth};});}
   async thumbnails(source:string,workId:string,page:number,sessionId:string,signal?:AbortSignal){const raw=await this.invoke(source,'thumbnails',{id:workId,page},signal);const row=Array.isArray(raw)?{thumbnails:raw,hasNext:false}:object(raw);const values=row.thumbnails??row.items??row.images;if(!Array.isArray(values)||values.length>1000)throw fail('PARSE');return {items:this.presentThumbnails(source,workId,values.map(thumbnailValue),sessionId),hasNext:row.hasNext===true};}
   async magnets(source:string,workId:string,signal?:AbortSignal){return {items:magnetItems(await this.invoke(source,'metadataMagnets',{id:workId},signal))};}

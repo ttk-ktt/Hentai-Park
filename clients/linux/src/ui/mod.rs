@@ -243,6 +243,7 @@ struct Page {
     scope: Scope,
     focus_search: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     refresh_action: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    return_focus: Option<glib::WeakRef<gtk::Widget>>,
 }
 
 impl Page {
@@ -340,6 +341,7 @@ impl Shell {
             title: title.to_owned(),
             focus_search: Rc::new(RefCell::new(None)),
             refresh_action: Rc::new(RefCell::new(None)),
+            return_focus: gtk::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade()),
         };
         self.stack.add_child(&page.scroll);
         self.stack.set_visible_child(&page.scroll);
@@ -393,8 +395,15 @@ impl Shell {
             page.clear_hooks();
             self.stack.remove(&page.scroll);
             clear(&page.body);
+            self.sync_header();
+            if let Some(widget) = page
+                .return_focus
+                .and_then(|w| w.upgrade())
+                .filter(|w| w.is_mapped() && w.is_sensitive())
+            {
+                widget.grab_focus();
+            }
         }
-        self.sync_header();
     }
 
     fn switch_tab(self: &Rc<Self>, tab: Tab) {

@@ -76,7 +76,7 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
                     silentFailure = true)
             }
             if (subtitle != null) Box(fullTitle) {
-                RemoteText(subtitle, translating, prefs, MaterialTheme.typography.bodyMedium, silentFailure = true)
+                RemoteText(subtitle, translating && !site.optBoolean("metadata"), prefs, MaterialTheme.typography.bodyMedium, silentFailure = true)
             }
             val name=site.optString("name")
             if(name.isNotBlank()) TextButton(onClick = openSite, contentPadding = PaddingValues(0.dp),

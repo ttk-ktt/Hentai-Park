@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,6 +35,16 @@ internal class SiteBrowseTabs {
 internal class SiteBrowseTab {
     var filters: String? = null
     var optionsReady = false
+    var directoryOpen: Boolean? = null
+    var directoryDraft: String? = null
+    var directoryLabel: String? = null
+    var directoryQuery = ""
+    var shortcutOrigin: String? = null
+    var shortcutPages: SiteBrowsePages? = null
+    var directoryList = LazyGridState()
+    var directoryParent: String? = null
+    var parentQuery = ""
+    var parentList = LazyGridState()
     var voiceForm = "all"
     var voiceLanguage = "all"
     var pages: SiteBrowsePages? = null

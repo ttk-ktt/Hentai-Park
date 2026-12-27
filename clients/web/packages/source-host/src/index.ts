@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 // 管理插件、会话与网络代理。用调用编号关联受阻的公开读取，只有实际访问过的地址能进入验证流程。
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -36,6 +37,7 @@ import { hostAllowed, mediaRequestHeaders, redirectRequest, REDIRECT_STATUSES } 
 import { configureSourceUserAgent, getSourceUserAgent, withDefaultUserAgent } from './user-agent.js';
 
 export { configureFakeIpAllowed, isFakeIpAllowed, isPrivateAddress } from './network-primitives.js';
+export { lookupSite } from './doh.js';
 export { HostError, validateNetworkUrl, type NetworkRequest, type NetworkResponse };
 export { nativeCookieJar } from './native-cookie-backup.js';
 export {
@@ -486,10 +488,13 @@ export class IsolatedStore {
 }
 
 // 仅在进程内传递失败读取对应的地址。Symbol 不会进入 JSON、插件错误详情或持久化结果。
+export type BrowserStage = 'challenge' | 'confirmation' | 'resuming';
+export const browserProgress = new AsyncLocalStorage<(stage: BrowserStage) => void>();
 export const verificationPage = Symbol('verificationPage');
 export interface VerificationPage { source: string; url: string; artifact: string }
 
 interface Pending {
+  report?: (stage: BrowserStage) => void;
   searchDeadlineAt?: number;
   challengeDeadlineAt?: number;
   challengeUrl?: string;
@@ -663,6 +668,7 @@ export class SourceRunnerClient {
               signal: controller.signal,
               searchDeadlineAt: pending?.searchDeadlineAt,
               challengeDeadlineAt: pending?.challengeDeadlineAt,
+              reportStage: pending?.report,
             })
             .then(
               (result) => {
@@ -736,7 +742,7 @@ export class SourceRunnerClient {
       const budgetMs = Math.min(Math.max(Number.isFinite(timeoutMs) ? timeoutMs : 45000, 1), 300000);
       const deadlineAt = Date.now() + Math.ceil(budgetMs);
       const timer = setTimeout(() => stop('TIMEOUT'), budgetMs);
-      this.pending.set(id, { resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt });
+      this.pending.set(id, { report: browserProgress.getStore(), resolve: done, reject, timer, signal, cancel, searchDeadlineAt, challengeDeadlineAt: searchDeadlineAt ?? deadlineAt });
       signal?.addEventListener('abort', cancel, { once: true });
       this.write(child, JSON.stringify({ id, method, params, deadlineAt }) + '\n');
     });
@@ -1276,7 +1282,7 @@ export class SourceHost {
 
   constructor(
     private readonly runnerPath: string,
-    private readonly appVersion = '0.18.3',
+    private readonly appVersion = '0.18.6',
     private readonly options: SourceHostOptions = {},
   ) {
     this.browserExecutor = options.browserExecutor;
@@ -1692,7 +1698,7 @@ export class SourceHost {
         await validateNetworkUrl(result.url, resource?.session || options.image ? undefined : domains);
         const bytes = Buffer.from(result.body, 'base64');
         if (options.image && result.status >= 200 && result.status < 300 && options.method !== 'HEAD') {
-          const decoded = decodeImage(bytes, r.manifest.imageDecrypt);
+          const decoded = decodeImage(bytes, r.manifest.imageDecrypt, url);
           if (imageSession && result.cookies && new URL(result.url).origin === imageOrigin?.origin) {
             await this.syncBrowserCookies(r.manifest, await this.privateState(source), result.cookies, initial, options.signal);
           }
@@ -1755,7 +1761,7 @@ export class SourceHost {
       }
       const bytes = Buffer.concat(parts);
       // Decode & decrypt once and return the ready-to-serve plaintext image (eliminates double AES decryption in MediaProxy)
-      const decoded = decodeImage(bytes, r.manifest.imageDecrypt);
+      const decoded = decodeImage(bytes, r.manifest.imageDecrypt, url);
       const outHeaders = new Headers(response.headers);
       outHeaders.set('content-type', decoded.mime);
       outHeaders.set('content-length', String(decoded.bytes.length));

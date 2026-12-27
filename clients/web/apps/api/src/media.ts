@@ -2,13 +2,14 @@ import { ImageRequests } from './image-requests.js';
 import type { MediaAttachment } from './album-resource.js';
 import { createHash, randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { join } from 'node:path';
 import {
   decodeImage,
   fetchPinnedResource,
   hasHttpProxy,
+  lookupSite,
   hostAllowed,
   isPrivateAddress,
 } from '@hentai-park/source-host';
@@ -56,12 +57,14 @@ const MIME_TO_CODE: Record<string, number> = {
   'image/png': 2,
   'image/webp': 3,
   'image/gif': 4,
+  'image/avif': 5,
 };
 const CODE_TO_MIME: Record<number, string> = {
   1: 'image/jpeg',
   2: 'image/png',
   3: 'image/webp',
   4: 'image/gif',
+  5: 'image/avif',
 };
 const MISREPORTED_HLS_MIME = 'text/vnd.trolltech.linguist';
 function isMisreportedHlsMime(type: string) {
@@ -151,24 +154,35 @@ export class MediaProxy {
   }
 
   private async readDiskImage(cacheKey: string): Promise<{ bytes: Buffer; mime: string; etag: string } | undefined> {
-    if (!this.diskCacheDir) return undefined;
+    if (!this.diskCacheDir || !(this.diskCacheLimitBytes() > 0)) return undefined;
     const hash = createHash('sha256').update(cacheKey).digest('hex');
     const file = join(this.diskCacheDir, `${hash}.img`);
     try {
-      const raw = await readFile(file);
-      if (raw.length < 2) return undefined;
-      const mime = CODE_TO_MIME[raw[0]!];
-      if (!mime) return undefined;
-      const bytes = raw.subarray(1);
-      const etag = `"${hash.slice(0, 24)}"`;
-      return { bytes, mime, etag };
+      const handle = process.platform === 'win32'
+        ? await open(file, 'r+').catch(() => open(file, 'r'))
+        : await open(file, 'r');
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size < 2 || info.size > 1 + 8 * 1024 * 1024) return undefined;
+        const raw = await handle.readFile();
+        if (raw.length < 2) return undefined;
+        const mime = CODE_TO_MIME[raw[0]!];
+        if (!mime || decodeImage(raw.subarray(1)).mime !== mime) return undefined;
+        // Pruning orders by mtime. Touch only the file we actually read.
+        const now = new Date();
+        if (now.getTime() - info.mtimeMs >= 3600000) await handle.utimes(now, now).catch(() => {});
+        return { bytes: raw.subarray(1), mime, etag: `"${hash.slice(0, 24)}"` };
+      } finally {
+        await handle.close();
+      }
     } catch {
       return undefined;
     }
   }
 
   private writeDiskImage(cacheKey: string, bytes: Buffer, mime: string) {
-    if (!this.diskCacheDir || bytes.length > 8 * 1024 * 1024) return;
+    if (!this.diskCacheDir || bytes.length > 8 * 1024 * 1024 ||
+        !(bytes.length + 1 <= this.diskCacheLimitBytes() * 0.5)) return;
     const code = MIME_TO_CODE[mime];
     if (!code) return;
     const dir = this.diskCacheDir;
@@ -183,7 +197,7 @@ export class MediaProxy {
         bytes.copy(payload, 1);
         await writeFile(tmp, payload);
         await rename(tmp, file);
-        if (++this.diskWritesSincePrune >= 64) {
+        if (++this.diskWritesSincePrune >= 64 || bytes.length * 128 >= this.diskCacheLimitBytes()) {
           this.diskWritesSincePrune = 0;
           await this.pruneDiskCache();
         }
@@ -197,7 +211,7 @@ export class MediaProxy {
   private async pruneDiskCache() {
     if (!this.diskCacheDir || this.pruningDiskCache) return;
     const limit = Math.max(0, Math.floor(this.diskCacheLimitBytes() * 0.5));
-    if (limit <= 0) return;
+    if (!Number.isFinite(limit)) return;
     this.pruningDiskCache = true;
     try {
       const names = await readdir(this.diskCacheDir);
@@ -295,7 +309,7 @@ export class MediaProxy {
     if (hasHttpProxy() && this.lookup === dns.lookup) {
       if (net.isIP(u.hostname) && isPrivateAddress(u.hostname)) throw blocked('DNS_PRIVATE');
     } else {
-      const records = await this.lookup(u.hostname, { all: true });
+      const records = await lookupSite(u.hostname, this.lookup);
       if (!records.length || records.some((r) => isPrivateAddress(r.address))) throw blocked('DNS_PRIVATE');
     }
     this.validated.set(policy, this.now() + this.validationLifetime);
@@ -599,6 +613,10 @@ export class MediaProxy {
         await response.body?.cancel().catch(() => {});
         if (await this.tryTransparentRefresh(token, grant, upstream)) {
           upstream.throwIfAborted();
+          cacheKey = JSON.stringify([grant.source, grant.url, grant.imageDecrypt ?? null]);
+          const renewed = this.getMemoryImage(cacheKey) ?? await this.readDiskImage(cacheKey);
+          upstream.throwIfAborted();
+          if (renewed) return renewed;
           response = await get(grant.url);
         }
       }
@@ -646,7 +664,7 @@ export class MediaProxy {
         mime = response.headers.get('content-type') || 'image/jpeg';
       } else {
         try {
-          const decoded = decodeImage(rawBytes, grant.imageDecrypt);
+          const decoded = decodeImage(rawBytes, grant.imageDecrypt, grant.url || response.url);
           bytes = decoded.bytes;
           mime = decoded.mime;
         } catch (error) {
@@ -705,6 +723,14 @@ export class MediaProxy {
       const memHit = this.getMemoryImage(cacheKey);
       if (memHit) return this.serveCachedImage(memHit, requestHeaders, method);
 
+      if (resourceId) {
+        const diskHit = await this.readDiskImage(cacheKey);
+        signal?.throwIfAborted();
+        if (diskHit) {
+          this.storeMemoryImage(cacheKey, diskHit.bytes, diskHit.mime, diskHit.etag);
+          return this.serveCachedImage(diskHit, requestHeaders, method);
+        }
+      }
       const owner = this.controllers.get(token);
       if (!owner) throw Object.assign(new Error('media token expired'), { statusCode: 404 });
       const resolved = await this.inflightImages.read(cacheKey, owner.signal, signal,
@@ -828,7 +854,7 @@ export class MediaProxy {
       }
       let decoded: { bytes: Uint8Array; mime: string };
       try {
-        decoded = decodeImage(Buffer.concat(chunks), grant.imageDecrypt);
+        decoded = decodeImage(Buffer.concat(chunks), grant.imageDecrypt, grant.url || response.url);
       } catch (error) {
         throw Object.assign(error as Error, { statusCode: 502, publicError: true, causeCategory: 'source' });
       }

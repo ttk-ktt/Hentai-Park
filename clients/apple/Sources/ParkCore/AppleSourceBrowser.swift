@@ -1,9 +1,34 @@
 import Foundation
+import Combine
 import CFNetwork
+import Network
 import WebKit
 #if canImport(UIKit)
 import UIKit
 #endif
+
+@MainActor public final class SiteBrowserProgress: ObservableObject {
+  public static let shared = SiteBrowserProgress()
+  @Published public private(set) var label: String?
+  private var stages = [String: String]()
+  private var visible = [String]()
+
+  fileprivate func update(_ id: String, _ stage: String?) {
+    guard stages[id] != stage else { return }
+    let first = stages[id] == nil
+    stages[id] = stage
+    if stage == nil {
+      visible.removeAll { $0 == id }
+    } else if first {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+        guard let self, self.stages[id] != nil else { return }
+        self.visible.append(id)
+        self.label = self.visible.first.flatMap { self.stages[$0] }
+      }
+    }
+    label = visible.first.flatMap { stages[$0] }
+  }
+}
 
 public enum SiteWindowCookies {
   public static func headers(_ cookies: [HTTPCookie], host: String, url: URL) -> [String] {
@@ -33,10 +58,47 @@ public enum SiteWindowCookies {
   }
 }
 
+public enum SiteProxy {
+  public static let key = "siteProxyAddress"
+
+  public static func parse(_ value: String) -> URL? {
+    let raw = value.contains("://") ? value : "http://" + value
+    guard !value.contains(where: { $0.isWhitespace || $0.isNewline }),
+          !value.contains("@"), !value.contains("%"), !value.contains("\\"),
+          let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+          ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+          let port = url.port, (1...65535).contains(port),
+          url.user == nil, url.password == nil, (url.path.isEmpty || url.path == "/"),
+          url.query == nil, url.fragment == nil else { return nil }
+    return url
+  }
+
+  static var current: URL? {
+    parse(UserDefaults.standard.string(forKey: key) ?? "")
+  }
+
+  @MainActor public static func apply(to configuration: WKWebViewConfiguration) {
+    if #available(iOS 17.0, macOS 14.0, *) {
+      guard let proxy = current, let host = proxy.host, let number = proxy.port,
+            let port = NWEndpoint.Port(rawValue: UInt16(number)) else {
+        configuration.websiteDataStore.proxyConfigurations = []
+        return
+      }
+      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))), port: port)
+      let secure = proxy.scheme?.lowercased() == "https"
+      configuration.websiteDataStore.proxyConfigurations = [
+        ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
+      ]
+    }
+  }
+}
+
 final class AppleSystemProxy: SystemProxyResolver {
   func resolve(origin: String) -> String? {
-    guard let url = URL(string: origin),
-          let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() else { return nil }
+    guard let url = URL(string: origin) else { return nil }
+    if let host = url.host?.lowercased(), ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host) { return "" }
+    if let proxy = SiteProxy.current { return proxy.absoluteString }
+    guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() else { return nil }
     let routes = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as NSArray
     guard var route = routes.firstObject as? NSDictionary else { return nil }
     if route[kCFProxyAutoConfigurationURLKey] != nil || route[kCFProxyAutoConfigurationJavaScriptKey] != nil {
@@ -242,6 +304,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return perform(source: source, id: id, input: input, payload: payload, origin: origin,
                      url: url, domains: domains, clock: clock, deadline: end)
     }
+    defer { DispatchQueue.main.async { SiteBrowserProgress.shared.update(id, nil) } }
     let raw = run(until: deadline)
     guard foreground, input["foregroundRecovery"] as? Bool == true, input["mediaSession"] == nil,
           let failure = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
@@ -373,9 +436,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var seed: [[String: String]] = []
   private(set) var reusable = false
   private var bootstrapURL: URL { origin.appendingPathComponent("robots.txt") }
+  private let proxy = SiteProxy.current
 
   func canReuse(_ input: [String: Any], domains: [String]) -> Bool {
-    reusable && !closed && !view.isLoading && domains == self.domains &&
+    reusable && !closed && proxy == SiteProxy.current && !view.isLoading && domains == self.domains &&
       input["resetContext"] as? Bool != true && view.customUserAgent == input["userAgent"] as? String &&
       seed == (input["cookies"] as? [[String: String]] ?? [])
   }
@@ -383,6 +447,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   init(origin: URL, domains: [String], media: Bool) {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
+    SiteProxy.apply(to: configuration)
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains
@@ -479,6 +544,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     guard ready, !closed, current == nil, !queue.isEmpty else { return }
     let job = queue.removeFirst()
     current = job
+    if recovering || challengeRetried {
+      SiteBrowserProgress.shared.update(job.id, "正在重新请求内容")
+    }
     view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, self.current?.id == job.id else { return }
@@ -510,6 +578,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
          target.scheme == "https", target.host?.lowercased() == host, (target.port ?? 443) == 443,
          target.user == nil, target.password == nil,
          targetDeadline > self.clock.now() + 3 {
+        SiteBrowserProgress.shared.update(id, "正在自动处理人机验证")
         challengeRetried = true
         reusable = false
         ready = false
@@ -541,6 +610,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       // Only watch the original document. A persistent gate needs the visible site window.
       recovering = true
       reusable = false
+      SiteBrowserProgress.shared.update(id, "正在处理站点确认")
       confirmationDeadline = targetDeadline
       confirmationFailure = raw
       ready = false
@@ -780,6 +850,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           return
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
+          SiteBrowserProgress.shared.update(job.id,
+            raw == "TURNSTILE" ? "正在自动处理人机验证" : "正在处理站点确认")
           let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? self.clock.now()) : turnstileSince
           let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? self.clock.now()) + 10) : self.documentDeadline
           if self.clock.now() < waitLimit {

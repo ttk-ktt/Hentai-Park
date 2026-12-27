@@ -257,6 +257,7 @@ export type ReaderPayload = ApiChapter & {
   offlineTaskId?: string;
   partialOfflineTaskId?: string;
   liveChatAvailable?: boolean;
+  danmakuAvailable?: boolean;
   webPlayer?: WebPlayer;
   blocks?: ArticleBlock[];
   tagLinks?: Array<{ name: string; url: string }>;
@@ -522,6 +523,50 @@ export function requestErrorMessage(code?: string) {
   }
 }
 
+const pendingReads = new Set<string>();
+let checkingProgress = false;
+let progressTimer: number | undefined;
+let reportedRead: string | undefined;
+
+async function checkProgress() {
+  if (checkingProgress || progressTimer !== undefined || !pendingReads.size) return;
+  checkingProgress = true;
+  try {
+    const result = await fetch(API_BASE + '/api/v1/browser-progress', {
+      credentials: 'include', headers: { 'x-park-reads': [...pendingReads].slice(-128).join(',') },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!result.ok) return;
+    const {id, stage} = await result.json();
+    if (id && !pendingReads.has(id)) return;
+    reportedRead = id;
+    window.dispatchEvent(new CustomEvent('hp:browser-progress', {detail: stage}));
+  } catch { /* Feedback must never interrupt a read. */ }
+  finally {
+    checkingProgress = false;
+    if (pendingReads.size) progressTimer = window.setTimeout(() => {
+      progressTimer = undefined;
+      void checkProgress();
+    }, 900);
+  }
+}
+
+function watchRead(path: string, id: string) {
+  if (typeof window === 'undefined' || !/^\/api\/v1\/(works|search|rankings|albums|sources)([/?]|$)/.test(path)) return;
+  const delay = window.setTimeout(() => {
+    pendingReads.add(id);
+    if (pendingReads.size === 1) void checkProgress();
+  }, 2500);
+  return () => {
+    window.clearTimeout(delay);
+    pendingReads.delete(id);
+    if (reportedRead === id) {
+      reportedRead = undefined;
+      window.dispatchEvent(new CustomEvent('hp:browser-progress'));
+    }
+  };
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!documentActive && !init.keepalive) throw new DOMException('The document is inactive', 'AbortError');
   const headers = new Headers(init.headers);
@@ -533,7 +578,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const csrf = getCsrfToken();
   if (init.method && init.method !== 'GET' && csrf) headers.set('x-csrf-token', csrf);
   const search = path === '/api/v1/search';
-  const response = await fetch(API_BASE + path, { ...init, headers, credentials: 'include' }).catch((error: unknown) => {
+  const stopProgress = watchRead(path, headers.get('x-request-id')!);
+  const response = await fetch(API_BASE + path, { ...init, headers, credentials: 'include' }).finally(stopProgress).catch((error: unknown) => {
     // 只在 fetch 本身失败时判断为传输故障，避免把渲染或解析异常误归为网络问题。
     if (!search || init.signal?.aborted || !(error instanceof TypeError)) throw error;
     throw new ApiError(requestErrorMessage('NETWORK'), 0, { code: 'NETWORK' });

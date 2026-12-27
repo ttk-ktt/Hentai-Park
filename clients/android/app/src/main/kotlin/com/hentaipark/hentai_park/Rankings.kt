@@ -924,6 +924,7 @@ internal fun RankingResultRow(
     translation: PageTranslation,
     onDetail: (() -> Unit)?,
     onSearch: (() -> Unit)?,
+    origin: CoverOrigin,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -1027,6 +1028,7 @@ internal fun RankingResultRow(
                                     prefs = prefs,
                                     cover = true,
                                     sourceBlurred = row.optBoolean("coverBlurred"),
+                                    origin = origin,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

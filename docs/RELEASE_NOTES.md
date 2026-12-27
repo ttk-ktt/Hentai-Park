@@ -2,68 +2,58 @@
 
 ### 新功能
 
-- 站点频道可直接列出分类，或从作品列表打开分类目录。查找分类和搜索作品各有入口，返回目录时保留查找词和勾选。
-- Web 端可以在下载前逐集选择视频线路和清晰度。部分集数失败时，可只重试失败的集数。
-- Web 端导入游戏存档前会显示存档归属、条目数和覆盖范围，可先导出当前存档再确认。
+- 聚合搜索可按站点语言自动补充译词，同时保留原词。此选项默认关闭，无痕模式下暂停自动翻译。
+- 发现页可开启“优先最新”。有最新列表的站点会优先展示新作品，其他站点保留原来的入口。
+- 支持原站收藏的站点可在书架切换查看本地收藏和原站收藏。部分点播视频可显示原站弹幕。
+- 网络设置新增自定义 DoH。Windows 需重启应用后生效，Web 管理员可通过 WEB_DOH_URL 配置。
 
 ### 改进
 
-- 收藏、历史和下载的批量操作会随筛选结果更新，选择时可查看已选数量和可用操作。
-- 聚合搜索显示实际参与的站点。切换列表和网格时保留已加载的作品和浏览位置。
-- 音声筛选分为站点条件和当前结果，调整本地筛选无需重新加载。更多作品标题、正文和标签支持翻译。
-- Android 播放器拖动时可预览进度。Web 端可在阅读页收藏作品、查看下载状态和保存媒体。
-- Windows 缺少 WebView2 时会显示安装提示和官方下载入口。
+- 聚合搜索优先显示精确匹配的作品，再显示标题或标签包含关键词的作品。已隐藏的结果不参与排序。
+- Android 首页预览会沿用对应频道保存的筛选条件，支持记住日期范围和部分目录多选项。
+- Apple 端可从直播详情封面直接播放。Android 横屏打开部分旧版网页游戏时，画面会按屏幕大小缩放。
+- Android 和 Apple 端导入 Cookie 后会显示导入状态，格式错误和保存失败分别提示。
 
 ### 修复
 
-- 修复筛选后仍能批量操作隐藏项目、无痕模式下仍能手动修改已读状态的问题。Web 端删除历史前会核对记录是否已变化。
-- 修复 Android 自定义翻译服务设置无法保存，以及部分设备无法打开网页播放器或在线游戏的问题。
-- 修复 Web 端保存一组设置时误提交其他草稿的问题。编辑酒馆消息遇到版本冲突时可先查看新版。
+- 修复了 iPhone 和 iPad 在全屏、画中画与页面内播放之间切换时可能丢失画面的问题。
+- 修复了 Android 小说阅读时段落间距过大和复制时换行异常的问题。翻译失败时会区分限额和保存错误。
+- 视频下载续传时，同一线路仅更新播放列表签名或过期时间后，仍可复用校验通过的分片。
 
 ### 插件更新
 
-- 推特（X）0.0.29 适配新版推荐、搜索、详情和评论。
-- 每日大赛 0.0.16 支持分类目录和长按详情标签订阅。
-- Hentai ASMR 0.0.6、EroASMR 0.0.5、黑料网 0.0.16、51吃瓜网 0.0.16、PixiBB 0.0.11、秀人网 0.0.11 支持分类目录。
-- PornPics 0.0.13、CosplayTele 0.0.8、NudeCosplay 0.0.8、E-Hentai 0.0.28、禁漫天堂 0.0.24、nhentai 0.0.15 支持分类目录。
-- 绅士漫画 0.0.10、哔咔漫画 0.0.18、Hanime1 0.0.15、Rule34Video 0.0.14、MissAV 0.0.17、JableTV 0.0.12 支持分类目录。
-- 123AV 0.0.17、SupJav 0.0.14、Pornhub 0.0.17、XVideos 0.0.14、91视频 0.0.18、SpankBang 0.0.16 支持分类目录。
-- Eporner 0.0.13、Thumbzilla 0.0.13、iXXX 0.0.22、TubeSafari 0.0.12、肉视频 0.0.5、Fyptt 0.0.9 支持分类目录。
-- RedGifs 0.0.8、黄豆短剧 0.0.14、91短剧 0.0.14、黄果短剧 0.0.17、肉视频短剧 0.0.5、XloveCam 0.0.10 支持分类目录。
-- myfans.jp 0.0.15、禁忌书屋 0.0.13、色文网 0.0.13、CA情色小说 0.0.12、69成人小说网 0.0.10、Literotica 0.0.14 支持分类目录。
-- Lush Stories 0.0.10、StoriesOnline 0.0.10、GalgameX 0.0.18、睡时游戏站 0.0.3 支持分类目录。
+- 每日大赛 0.0.18 适配新版发布页的轮换线路。MissAV 0.0.19 改进登录状态识别。
+- Hanime1 0.0.16 改进标签、日期和时长筛选。Iwara 0.0.9 更新列表、分级筛选和预览图。
+- 91短剧 0.0.15、黄豆短剧 0.0.15 和黄果短剧 0.0.18 改进了线路切换。
+- CamwhoresBay 亚洲录播 0.0.7、Eporner 0.0.14、Pornhub 0.0.19、Rule34Video 0.0.15、XVideos 0.0.15 和 PornPics 0.0.15 增加了榜单或排序选项。
+- EroASMR 0.0.6 新增百强榜，色文网 0.0.14 和 Gamcore 0.0.5 增加了排序选项，itch.io 0.0.6 新增 HTML5 游戏目录。
 
 ## English
 
 ### New
 
-- Site channels can open a category directory first or offer it alongside the work list. Category lookup and work search have separate controls. Returning to the directory restores your query and selections.
-- On the web, choose a video source and quality for each episode before downloading and retry only the episodes that failed.
-- Before importing a game save on the web, review the game, entry count and what will be overwritten. You can export the current save before confirming.
+- Aggregate search can add translated terms for each site's language while keeping your original query. This option is off by default and pauses in incognito mode.
+- Turn on Prefer latest in Discover to see new releases first on sites with a latest feed. Other sites keep their usual starting page.
+- Switch between local and site favorites on the bookshelf where supported. Some on-demand videos can now show timed comments from the site.
+- Network settings now accept a custom DNS over HTTPS endpoint. Restart the app on Windows to apply it. Web administrators can set WEB_DOH_URL.
 
 ### Improvements
 
-- Batch actions for favorites, history and downloads follow the current filters and show how many items are selected and which actions are available.
-- Cross-site search shows which sites are included. Switching between list and grid views keeps loaded works and your browsing position.
-- Audio filters now separate site options from filters on loaded results. Local changes no longer reload the list. Translation is available for more titles, article text and tags.
-- Android shows a seek preview while you drag. On the web, you can add favorites, check downloads and save media from the reader.
-- Windows offers an official download link when WebView2 is missing.
+- Aggregate search lists exact matches first, followed by titles and tags containing your keywords. Hidden items no longer affect the order.
+- Android home previews use the filters saved for each feed, including date ranges and selections from supported multi-select directories.
+- On Apple devices, tap a live stream's cover to start playback. On Android, older web games with a fixed layout now fit the screen better in landscape.
+- Android and Apple devices now show when cookies have been imported and distinguish invalid input from a failed save.
 
 ### Fixes
 
-- Fixed batch actions affecting hidden items after filtering and manual read status changes in incognito mode. The web app checks for changes before deleting history.
-- Fixed Android issues that prevented custom translation settings from being saved and kept web players or online games from opening on some devices.
-- Saving one web settings section no longer submits drafts from other sections. If a Tavern message changes while you edit it, you can review the latest version.
+- Fixed video disappearing when switching between full screen, picture in picture and inline playback on iPhone and iPad.
+- Fixed excessive paragraph spacing and incorrect line breaks in copied text in the Android novel reader. Translation errors now distinguish quota limits from save failures.
+- Video downloads can reuse verified segments when only the playlist signature or expiry changes on the same stream.
 
 ### Plugin updates
 
-- X 0.0.29 supports the updated recommendations, search results, detail pages and comments.
-- MRDS 0.0.16 adds a category directory and lets you long-press a tag on the detail page to subscribe.
-- Hentai ASMR 0.0.6, EroASMR 0.0.5, Heiliao 0.0.16, 51CG 0.0.16, PixiBB 0.0.11, XiuRen 0.0.11 now offer category directories.
-- PornPics 0.0.13, CosplayTele 0.0.8, NudeCosplay 0.0.8, E-Hentai 0.0.28, JMComic 0.0.24, nhentai 0.0.15 now offer category directories.
-- WNACG 0.0.10, PicACG 0.0.18, Hanime1 0.0.15, Rule34Video 0.0.14, MissAV 0.0.17, JableTV 0.0.12 now offer category directories.
-- 123AV 0.0.17, SupJav 0.0.14, Pornhub 0.0.17, XVideos 0.0.14, 91porn 0.0.18, SpankBang 0.0.16 now offer category directories.
-- Eporner 0.0.13, Thumbzilla 0.0.13, iXXX 0.0.22, TubeSafari 0.0.12, RouVideo 0.0.5, Fyptt 0.0.9 now offer category directories.
-- RedGifs 0.0.8, Huangdou Shorts 0.0.14, 91 Shorts 0.0.14, Huangguo Shorts 0.0.17, RouVideo Shorts 0.0.5, XloveCam 0.0.10 now offer category directories.
-- myfans.jp 0.0.15, Cool18 0.0.13, Book18 0.0.13, Canovel 0.0.12, 69story 0.0.10, Literotica 0.0.14 now offer category directories.
-- Lush Stories 0.0.10, StoriesOnline 0.0.10, GalgameX 0.0.18, Shuishi Games 0.0.3 now offer category directories.
+- MRDS 0.0.18 recognizes rotating addresses on the new directory page. MissAV 0.0.19 improves sign-in detection.
+- Hanime1 0.0.16 improves tag, date and duration filters. Iwara 0.0.9 updates feeds, content rating filters and preview images.
+- 91 Drama 0.0.15, Huangdou 0.0.15 and Huangguo 0.0.18 improve switching between servers.
+- CamwhoresBay Asian Recordings 0.0.7, Eporner 0.0.14, Pornhub 0.0.19, Rule34Video 0.0.15, XVideos 0.0.15 and PornPics 0.0.15 add rankings or sorting options.
+- EroASMR 0.0.6 adds a top 100 list. Book18 0.0.14 and Gamcore 0.0.5 add sorting options. itch.io 0.0.6 adds an HTML5 game directory.

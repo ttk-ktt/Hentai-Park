@@ -55,6 +55,8 @@ internal class SiteBrowsePages(val filters: String, val keywords: KeywordPages) 
     val anchor = WorkAnchorState()
     val rows = mutableStateListOf<JSONObject>()
     private val seen = mutableSetOf<String>()
+    private val rowPages = java.util.IdentityHashMap<JSONObject, Int>()
+    fun pageOf(row: JSONObject) = rowPages[row] ?: 1
     var aspect by mutableStateOf<Float?>(null)
         private set
     val page = mutableIntStateOf(1)
@@ -74,6 +76,7 @@ internal class SiteBrowsePages(val filters: String, val keywords: KeywordPages) 
     fun merge(fresh: List<JSONObject>, replace: Boolean, kind: String): List<JSONObject> {
         if (replace) {
             seen.clear()
+            rowPages.clear()
             rows.clear()
             aspect = null
             anchor.reset()
@@ -82,12 +85,21 @@ internal class SiteBrowsePages(val filters: String, val keywords: KeywordPages) 
             seen.add(row.optString("id").ifBlank { row.optString("workId").ifBlank { row.toString() } })
         }
         if (aspect == null && added.isNotEmpty()) aspect = siteGridAspect(added, kind)
+        added.forEach { rowPages[it] = page.intValue }
         rows.addAll(added)
         return added
     }
 
     fun restart(target: Int) {
         if (busy.value) return
+        // 同一轮浏览向后跳页时沿用已确认的游标、偏移与多关键词进度。
+        if (target > page.intValue && delivered.value?.first == page.intValue &&
+            more.value && problem.value == null && jumpTarget.value == null) {
+            jumpTarget.value = target
+            busy.value = true
+            page.intValue++
+            return
+        }
         page.intValue = 1
         cursor.value = null
         offset.intValue = 0

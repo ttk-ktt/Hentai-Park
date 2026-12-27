@@ -116,16 +116,30 @@ public static class WorkDetailAndReadersViews
                     var coverImg = new Image { Stretch = Stretch.Uniform };
                     coverBox.Children.Add(phIcon);
                     coverBox.Children.Add(coverImg);
-                    if (!string.IsNullOrEmpty(detail.Item.Cover))
-                        WorkCardBuilder.BindCover(srcRec?.Manifest,detail.Item.Cover,coverImg,phIcon,detail.Item.CoverBlurred);
+                    var previewCover = initialWork.Cover;
+                    var detailCover = detail.Item.Cover;
+                    var blurred = initialWork.CoverBlurred || detail.Item.CoverBlurred;
+                    if (!string.IsNullOrEmpty(previewCover) && !string.IsNullOrEmpty(detailCover) && previewCover != detailCover)
+                    {
+                        PrivatePreview.Bind(coverImg, async (_, ct) =>
+                        {
+                            var images = AppHost.Instance.Images;
+                            try { return await images.FetchImageBytesAsync(srcRec?.Manifest, previewCover, ct: ct); }
+                            catch (Exception) when (!ct.IsCancellationRequested)
+                            {
+                                return await images.FetchImageBytesAsync(srcRec?.Manifest, detailCover, ct: ct);
+                            }
+                        }, blurred, phIcon);
+                    }
+                    else if ((string.IsNullOrEmpty(previewCover) ? detailCover : previewCover) is { Length: > 0 } cover)
+                        WorkCardBuilder.BindCover(srcRec?.Manifest, cover, coverImg, phIcon, blurred);
                     heroGrid.Children.Add(coverBox);
 
                     var rightCol = new StackPanel { Spacing = 14 };
                     var title = new TextBlock
                     {
-                        Text = detail.Item.Title, FontFamily = ParkTheme.SerifFont, FontSize = 28, FontWeight = FontWeights.SemiBold,
+                        Text = detail.Item.Title, FontFamily = ParkTheme.SansFont, FontSize = 26, FontWeight = FontWeights.SemiBold,
                         Foreground = c.OnSurface, TextWrapping = TextWrapping.Wrap,
-                        MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis,
                     };
                     void FullText(TextBlock block)
                     {
@@ -235,6 +249,16 @@ public static class WorkDetailAndReadersViews
                         finally { favBtn.IsEnabled = true; }
                     };
                     actionRow.Children.Add(favBtn);
+                    if (srcRec?.Manifest.Capabilities.Interaction == true &&
+                        srcRec.Manifest.RawManifest["capabilities"]?["favorites"]?.GetValue<bool>() == true)
+                    {
+                        var original = ParkKit.TonalButton(L.Tr("原站收藏"));
+                        original.Click += async (_, _) =>
+                        {
+                            if (original.XamlRoot is { } root) await SiteInteractionDialog.ShowAsync(root, detail.Item);
+                        };
+                        actionRow.Children.Add(original);
+                    }
                     if (detail.Chapters is { Count: > 0 } && detail.CanSubscribeWork)
                     {
                         var subscribe=ParkKit.TonalButton(L.Tr("订阅作品更新"));

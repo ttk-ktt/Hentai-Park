@@ -30,7 +30,9 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
     actions: @Composable () -> Unit) {
     val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
     val title=item.optString("title")
-    val address=item.optString("cover").ifBlank { preview?.optString("cover").orEmpty() }
+    val primary = item.optString("cover")
+    val previewUrl = preview?.optString("cover").orEmpty()
+    val address = previewUrl.ifBlank { primary }
     val kind=site.optString("type")
     val aspect = item.optDouble("coverAspect", preview?.optDouble("coverAspect") ?: Double.NaN)
         .takeIf { it.isFinite() && it > 0 }?.toFloat() ?: if (kind == "video") 16f / 9f else .7f
@@ -97,7 +99,12 @@ internal fun DetailOverview(item: JSONObject, preview: JSONObject?, site: JSONOb
         if (address.isBlank()) CoverPlaceholder(kind, null, frame)
         else OnlinePicture(images,address,title,prefs,cover=true,
             sourceBlurred=item.optBoolean("coverBlurred") || preview?.optBoolean("coverBlurred") == true,
-            modifier=frame,origin=origin)
+            modifier=frame,origin=origin,
+            failureContent = if (primary.isBlank() || primary == address) null else ({
+                OnlinePicture(images, primary, title, prefs, cover = true,
+                    sourceBlurred = item.optBoolean("coverBlurred") || preview?.optBoolean("coverBlurred") == true,
+                    modifier = Modifier.fillMaxSize())
+            }))
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available=maxWidth
